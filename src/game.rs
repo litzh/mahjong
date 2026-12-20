@@ -1,0 +1,744 @@
+use crate::{
+    model::*,
+    score::{Evidence, Obligations},
+    tiles::{Mapping, Tile},
+    *,
+};
+use serde_json::json;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, VecDeque},
+};
+
+#[derive(Clone)]
+pub(crate) struct Game {
+    pub id: String,
+    pub rev: u64,
+    initial: Value,
+    wall: VecDeque<Tile>,
+    map: Mapping,
+    board: Position,
+    hands: Seats<Vec<Tile>>,
+    drawn: Option<Drawn>,
+    phase: Phase,
+    actor: Option<Seat>,
+    sea: u8,
+    steps: Vec<Value>,
+    events: Vec<Value>,
+    entries: Vec<Value>,
+    outcome: Option<Value>,
+    obligations: Obligations,
+    paid: bool,
+}
+fn take(h: &mut Vec<Tile>, t: Tile) {
+    h.remove(h.iter().position(|&x| x == t).expect("已核对持牌"));
+}
+fn action(v: &Value) -> Result<Action> {
+    let a: Action = parse(v)?;
+    if matches!(
+        a,
+        Action::Hu | Action::Pass | Action::Peng | Action::DianGang
+    ) {
+        fields(v, &["type"])?
+    }
+    Ok(a)
+}
+impl Game {
+    pub fn create(p: &Value) -> Result<Self> {
+        fields(
+            p,
+            &["game_id", "setup", "ruleset", "dealer", "previous_jin_ding"],
+        )?;
+        if p["ruleset"] != RULESET {
+            return Err(invalid("规则版本不匹配"));
+        }
+        let mut initial = tiles::setup(&p["setup"])?;
+        initial["dealer"] = p["dealer"].clone();
+        initial["previous_jin_ding"] = p["previous_jin_ding"].clone();
+        Self::start(string(p, "game_id")?.to_owned(), initial)
+    }
+    fn start(id: String, initial: Value) -> Result<Self> {
+        let dealer: Seat = parse(&initial["dealer"])?;
+        let prev: Option<Seat> = parse(&initial["previous_jin_ding"])?;
+        let wall: Vec<Tile> = parse(&initial["wall"])?;
+        let mut hands = per_seat(|_| Vec::new());
+        for (i, &t) in wall[..53].iter().enumerate() {
+            let idx = if i < 48 { i / 4 } else { i };
+            hands
+                .get_mut(&SEATS[(dealer.index() + idx) % 4])
+                .unwrap()
+                .push(t)
+        }
+        for h in hands.values_mut() {
+            h.sort()
+        }
+        let board = Position {
+            ruleset: RULESET.into(),
+            viewer: "public".into(),
+            dealer: Some(dealer),
+            previous_jin_ding: Some(prev),
+            melds: per_seat(|_| vec![]),
+            singles: per_seat(|_| vec![]),
+            rivers: per_seat(|_| vec![]),
+            ..Default::default()
+        };
+        let mut g = Self {
+            id,
+            rev: 0,
+            initial,
+            wall: wall[54..].to_vec().into(),
+            map: Mapping::new(wall[53]),
+            board,
+            hands,
+            drawn: None,
+            phase: Phase::Opening,
+            actor: Some(dealer),
+            sea: 0,
+            steps: vec![],
+            events: vec![],
+            entries: vec![],
+            outcome: None,
+            obligations: Obligations::default(),
+            paid: false,
+        };
+        g.emit(json!({"type":"started","dealer":dealer,"dice":g.initial["dice"],"wall_left":82,"private":g.hands}));
+        Ok(g)
+    }
+    fn emit(&mut self, mut e: Value) {
+        e["rev"] = json!(self.rev);
+        self.events.push(e)
+    }
+    pub fn ended(&self) -> bool {
+        self.phase == Phase::Ended
+    }
+    pub fn summary(&self) -> Value {
+        let mut r = json!({"game_id":self.id,"rev":self.rev,"phase":self.phase});
+        if let Some(a) = self.actor {
+            r["actor"] = json!(a)
+        }
+        if let Some(x) = self.board.pending {
+            r["pending"] = json!(x)
+        }
+        if let Some(x) = &self.outcome {
+            r["outcome"] = x.clone()
+        }
+        if self.rev == 0 {
+            r["wall_left"] = json!(self.wall.len())
+        }
+        r
+    }
+    pub fn view(&self, who: Option<Seat>) -> Value {
+        let mut p = self.board.clone();
+        p.phase = Some(self.phase);
+        p.actor = self.actor;
+        p.wall_left = Some(self.wall.len());
+        p.open_meld_count = per_seat(|s| p.openings(s));
+        p.opened = per_seat(|s| p.openings(s) > 0);
+        p.hand_sizes = per_seat(|s| self.hands[&s].len());
+        for (&s, ms) in &mut p.melds {
+            for m in ms {
+                *m = m.visible(who == Some(s))
+            }
+        }
+        if let Some(s) = who {
+            p.viewer = s.name().into();
+            p.hand = Some(self.hands[&s].clone());
+            if self.actor == who {
+                p.drawn = self.drawn
+            }
+        }
+        let mut result = json!({"game_id":self.id,"rev":self.rev,"position":p});
+        if let Some(s) = who {
+            result["legal_actions"] = json!(self.legal(s))
+        }
+        if let Some(out) = &self.outcome {
+            result["outcome"] = out.clone();
+            result["hands"] = json!(self.hands)
+        }
+        result
+    }
+    pub fn visible_events(&self, who: Option<Seat>, after: i64) -> Vec<Value> {
+        self.events
+            .iter()
+            .filter(|e| e["rev"].as_i64().unwrap() > after)
+            .cloned()
+            .map(|mut e| {
+                if e["type"] == "started" {
+                    if let Some(s) = who {
+                        e["hand"] = e["private"][s.name()].clone()
+                    }
+                    e.as_object_mut().unwrap().remove("private");
+                }
+                if who.is_none_or(|s| e["seat"] != s.name()) {
+                    if e["type"] == "draw" {
+                        e.as_object_mut().unwrap().remove("tile");
+                    }
+                    if e["type"] == "meld" && e["meld"]["type"] == "an_gang" {
+                        e["meld"] = json!({"type":"an_gang"})
+                    }
+                }
+                e
+            })
+            .collect()
+    }
+    fn source(&self) -> Option<(Tile, Source)> {
+        if let Some(d) = self.drawn {
+            return Some((
+                d.tile,
+                Source {
+                    kind: d.source.origin(),
+                    from: None,
+                },
+            ));
+        }
+        self.board.pending.map(|v| {
+            (
+                v.tile,
+                Source {
+                    kind: if self.phase == Phase::Rob {
+                        Origin::QiangGang
+                    } else {
+                        Origin::DianPao
+                    },
+                    from: Some(v.from),
+                },
+            )
+        })
+    }
+    fn hu(&self, s: Seat, settle: bool) -> Option<score::Judgment> {
+        if self.board.openings(s) == 0 {
+            return None;
+        }
+        let (t, src) = self.source()?;
+        let mut hand = self.hands[&s].clone();
+        if src.from.is_some() {
+            hand.push(t)
+        }
+        let shapes = shape::solve(self.map, &hand, self.board.groups(s));
+        let evidence = Evidence {
+            hands: &self.hands,
+            obligations: &self.obligations,
+        };
+        let result = score::judge(&self.board, s, t, src, &shapes, settle.then_some(&evidence));
+        result.can_hu().then_some(result)
+    }
+    pub fn legal(&self, s: Seat) -> Vec<Action> {
+        use Action::*;
+        let hand = &self.hands[&s];
+        let mut moves = vec![];
+        let count = |t| hand.iter().filter(|&&x| x == t).count();
+        if matches!(self.phase, Phase::Claim | Phase::Rob) {
+            let Pending { tile, from } = self.board.pending.unwrap();
+            if s == from {
+                return moves;
+            }
+            moves.push(Pass);
+            if self.hu(s, false).is_some() {
+                moves.push(Hu)
+            }
+            if self.phase == Phase::Claim {
+                if count(tile) >= 2 {
+                    moves.push(Peng)
+                }
+                if count(tile) == 3 && self.wall.len() > 13 {
+                    moves.push(DianGang)
+                }
+                if s == from.next() && tile.suit() < 3 {
+                    for start in tile.rank().saturating_sub(2).max(1)..=tile.rank().min(7) {
+                        let first = tile.offset(start as i8 - tile.rank() as i8);
+                        let other: Vec<_> = [first, first.offset(1), first.offset(2)]
+                            .into_iter()
+                            .filter(|&x| x != tile)
+                            .collect();
+                        if other
+                            .iter()
+                            .all(|t| hand.contains(t) && !self.map.special(*t))
+                        {
+                            moves.push(Chi {
+                                r#use: [other[0], other[1]],
+                            })
+                        }
+                    }
+                }
+            }
+            return moves;
+        }
+        if self.actor != Some(s) {
+            return moves;
+        }
+        if self.phase == Phase::OpeningChoice {
+            let tile = self.board.pending.unwrap().tile;
+            return vec![
+                DanGang {
+                    tile,
+                    replace: false,
+                },
+                DanGang {
+                    tile,
+                    replace: true,
+                },
+            ];
+        }
+        if self.hu(s, false).is_some() {
+            moves.push(Hu)
+        }
+        if self.phase == Phase::HaiDi {
+            moves.push(Pass);
+            return moves;
+        }
+        for tile in hand.iter().copied().collect::<BTreeSet<_>>() {
+            if self.phase == Phase::Opening {
+                moves.push(Discard { tile });
+                continue;
+            }
+            if self.map.special(tile) {
+                moves.push(DanGang {
+                    tile,
+                    replace: false,
+                });
+                if self.wall.len() > 13 {
+                    moves.push(DanGang {
+                        tile,
+                        replace: true,
+                    })
+                }
+            } else {
+                moves.push(Discard { tile });
+                if self.wall.len() > 13 {
+                    if count(tile) == 4 {
+                        moves.push(AnGang { tile })
+                    }
+                    if self
+                        .board
+                        .groups(s)
+                        .iter()
+                        .any(|m| m.kind == Kind::Peng && m.tiles[0] == tile)
+                    {
+                        moves.push(JiaGang { tile })
+                    }
+                }
+            }
+        }
+        moves
+    }
+    fn draw(&mut self, s: Seat, replacement: bool) {
+        let sea = !replacement && self.wall.len() <= 14;
+        let source = if sea {
+            DrawKind::HaiDi
+        } else if replacement {
+            DrawKind::Replacement
+        } else {
+            DrawKind::Normal
+        };
+        if sea {
+            self.sea += 1
+        }
+        let t = if replacement {
+            self.wall.pop_back()
+        } else {
+            self.wall.pop_front()
+        }
+        .expect("牌墙已保留海底");
+        let h = self.hands.get_mut(&s).unwrap();
+        h.push(t);
+        h.sort();
+        self.drawn = Some(Drawn { tile: t, source });
+        self.phase = if sea { Phase::HaiDi } else { Phase::Turn };
+        self.actor = Some(s);
+        self.emit(
+            json!({"type":"draw","seat":s,"tile":t,"source":source,"wall_left":self.wall.len()}),
+        )
+    }
+    fn check_obligations(&mut self, s: Seat, t: Tile) {
+        let held_pi = self.hands[&s]
+            .iter()
+            .filter(|t| self.map.pi.contains(t))
+            .count();
+        if score::push_obligation(&self.board, s, held_pi) {
+            self.obligations.tui_jin.insert(s);
+        }
+        for target in s.others() {
+            if let Some((from, suit)) = score::rain(&self.board, target)
+                && s != from
+            {
+                let ordinary = |x: Tile| x.suit() == suit && !self.map.special(x);
+                if !ordinary(t) && self.hands[&s].iter().any(|&x| ordinary(x)) {
+                    self.obligations.missed.entry(target).or_default().insert(s);
+                }
+            }
+        }
+    }
+    fn record(&mut self, entry: Value) {
+        self.emit(json!({"type":"settled","entry":entry}));
+        self.entries.push(entry)
+    }
+    fn interim(&mut self, s: Seat) {
+        if self.paid {
+            return;
+        }
+        let singles = self.board.single(s);
+        let pi = singles.iter().filter(|t| self.map.pi.contains(t)).count();
+        let mut total = pi + 2 * (singles.len() - pi);
+        for m in self.board.groups(s) {
+            total += match m.kind {
+                Kind::AnGang => 2,
+                Kind::JiaGang | Kind::DianGang => 1,
+                _ => 0,
+            }
+        }
+        if pi < 7 && total < 10 {
+            return;
+        }
+        self.paid = true;
+        let lines:Vec<_>=s.others().into_iter().map(|other|json!({"seat":other,"base":score::fraction(100,1),"fan":null,"items":[],"amount":score::fraction(100,1),"multiplier":1})).collect();
+        self.record(json!({"kind":if pi>=7{"qi_pi"}else{"shi_gang"},"seat":s,"jin_ding":true,"lines":lines,"liability":[],"delta":per_seat(|x|score::fraction(if x==s{300}else{-100},1))}))
+    }
+    fn meld(&mut self, s: Seat, m: Meld) {
+        self.board.melds.get_mut(&s).unwrap().push(m.clone());
+        self.emit(json!({"type":"meld","seat":s,"meld":m}));
+        self.interim(s)
+    }
+    fn finish(&mut self, winner: Option<Seat>) {
+        let mut source = None;
+        let mut prev = None;
+        if let Some(w) = winner {
+            // 若后续行牌已使各家达标，先前留皮不再造成起和番数不足。
+            self.obligations.tui_jin.retain(|&s| {
+                let held = self.hands[&s]
+                    .iter()
+                    .filter(|t| self.map.pi.contains(t))
+                    .count();
+                score::push_obligation(&self.board, s, held)
+            });
+            let (t, src) = self.source().unwrap();
+            source = Some(src);
+            let j = self.hu(w, true).expect("已通过和牌检查");
+            let entry = j.full["settlement"].clone();
+            debug_assert!(entry.is_object());
+            if entry["jin_ding"] == true {
+                prev = Some(w)
+            }
+            self.record(entry);
+            if src.from.is_some() {
+                self.hands.get_mut(&w).unwrap().push(t)
+            }
+        }
+        let delta = per_seat(|s| {
+            let units = self
+                .entries
+                .iter()
+                .map(|e| {
+                    let q = &e["delta"][s.name()];
+                    (q["num"].as_i64().unwrap() * 6 / q["den"].as_i64().unwrap()) as i32
+                })
+                .sum();
+            score::fraction(units, 6)
+        });
+        let result = json!({"kind":if winner.is_some(){"hu"}else{"huang_zhuang"},"winner":winner,"source":source,
+            "entries":self.entries,"delta":delta,"next_dealer":self.board.dealer.unwrap().next(),"previous_jin_ding":prev});
+        self.phase = Phase::Ended;
+        self.actor = None;
+        self.board.pending = None;
+        self.drawn = None;
+        self.emit(json!({"type":"ended","hands":self.hands,"outcome":result}));
+        self.outcome = Some(result)
+    }
+    fn act(&mut self, s: Seat, a: Action) {
+        use Action::*;
+        if a == Hu {
+            self.finish(Some(s));
+            return;
+        }
+        self.drawn = None;
+        match a {
+            Discard { tile } => {
+                take(self.hands.get_mut(&s).unwrap(), tile);
+                self.board.pending = Some(Pending { from: s, tile });
+                if self.phase == Phase::Opening {
+                    self.board.indicator = Some(self.map.indicator);
+                    self.board.lai = Some(self.map.lai);
+                    self.board.pi = Some(self.map.pi.to_vec());
+                    self.emit(json!({"type":"indicator","indicator":self.map.indicator,"pi":self.map.pi,"lai":self.map.lai}));
+                    if self.map.special(tile) {
+                        self.phase = Phase::OpeningChoice;
+                        return;
+                    }
+                }
+                self.check_obligations(s, tile);
+                self.emit(json!({"type":"discard","seat":s,"tile":tile}));
+                self.phase = Phase::Claim;
+                self.actor = None
+            }
+            DanGang { tile, replace } => {
+                if self.phase == Phase::OpeningChoice {
+                    self.board.pending = None
+                } else {
+                    take(self.hands.get_mut(&s).unwrap(), tile)
+                }
+                self.board.singles.get_mut(&s).unwrap().push(tile);
+                self.emit(json!({"type":"dan_gang","seat":s,"tile":tile,"replace":replace}));
+                self.interim(s);
+                if !replace {
+                    self.check_obligations(s, tile)
+                }
+                self.draw(if replace { s } else { s.next() }, replace)
+            }
+            AnGang { tile } => {
+                self.hands.get_mut(&s).unwrap().retain(|&x| x != tile);
+                self.meld(
+                    s,
+                    Meld {
+                        kind: Kind::AnGang,
+                        tiles: vec![tile; 4],
+                        from: None,
+                        take: None,
+                    },
+                );
+                self.draw(s, true)
+            }
+            JiaGang { tile } => {
+                take(self.hands.get_mut(&s).unwrap(), tile);
+                self.board.pending = Some(Pending { from: s, tile });
+                self.emit(json!({"type":"jia_gang_pending","seat":s,"tile":tile}));
+                self.phase = Phase::Rob;
+                self.actor = None
+            }
+            Pass => {
+                if self.sea == 4 {
+                    self.finish(None)
+                } else {
+                    self.draw(s.next(), false)
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    fn resolve(&mut self, params: &Value) -> Result<(Value, Value)> {
+        use Action::*;
+        let Pending { tile, from } = self.board.pending.unwrap();
+        let raw: Seats<Value> = parse(&params["responses"])?;
+        if raw.len() != 3 || raw.contains_key(&from) {
+            return Err(invalid("须一次提交其他三家的响应"));
+        }
+        let timeouts: Vec<Seat> = params
+            .get("timed_out")
+            .map(parse)
+            .transpose()?
+            .unwrap_or_default();
+        if timeouts.contains(&from)
+            || timeouts.iter().collect::<BTreeSet<_>>().len() != timeouts.len()
+        {
+            return Err(invalid("超时名单错误"));
+        }
+        let mut rejected = json!({});
+        let mut valid = vec![];
+        for s in from.others() {
+            let a = action(&raw[&s])?;
+            if timeouts.contains(&s) && a != Pass {
+                return Err(invalid("超时玩家只能过"));
+            }
+            if a == Pass {
+                continue;
+            }
+            if !self.legal(s).contains(&a) {
+                rejected[s.name()] = error("ILLEGAL_ACTION", "不具备响应资格");
+                continue;
+            }
+            let rank = match a {
+                Hu => 3,
+                Peng | DianGang => 2,
+                Chi { .. } => 1,
+                _ => unreachable!(),
+            };
+            valid.push((rank, s, a))
+        }
+        // 稳定排序保留从下家起的逆时针顺序。
+        valid.sort_by_key(|(r, ..)| Reverse(*r));
+        let first = valid.first();
+        let chosen = first
+            .map(|(_, s, a)| json!({"seat":s,"action":a}))
+            .unwrap_or(Value::Null);
+        self.emit(json!({"type":"window_closed","chosen":chosen}));
+        if let Some((_, s, Hu)) = first {
+            self.finish(Some(*s));
+            return Ok((chosen, rejected));
+        }
+        self.board.pending = None;
+        if let Some((_, s, a)) = first {
+            let (kind, mut tiles) = match a {
+                Chi { r#use: pair } => (Kind::Chi, pair.to_vec()),
+                Peng => (Kind::Peng, vec![tile; 2]),
+                DianGang => (Kind::DianGang, vec![tile; 3]),
+                _ => unreachable!(),
+            };
+            for &x in &tiles {
+                take(self.hands.get_mut(s).unwrap(), x)
+            }
+            tiles.push(tile);
+            tiles.sort();
+            self.meld(
+                *s,
+                Meld {
+                    kind,
+                    tiles,
+                    from: Some(from),
+                    take: Some(tile),
+                },
+            );
+            self.phase = Phase::Turn;
+            self.actor = Some(*s);
+            if kind == Kind::DianGang {
+                self.draw(*s, true)
+            }
+        } else if self.phase == Phase::Rob {
+            let g = self
+                .board
+                .melds
+                .get_mut(&from)
+                .unwrap()
+                .iter_mut()
+                .find(|m| m.kind == Kind::Peng && m.tiles[0] == tile)
+                .unwrap();
+            g.tiles.push(tile);
+            g.kind = Kind::JiaGang;
+            let msg = json!({"type":"meld","seat":from,"meld":g});
+            self.emit(msg);
+            self.interim(from);
+            self.draw(from, true)
+        } else {
+            self.board.rivers.get_mut(&from).unwrap().push(tile);
+            self.draw(from.next(), false)
+        }
+        Ok((chosen, rejected))
+    }
+    pub fn check_rev(&self, params: &Value) -> Result<()> {
+        let rev = params["expect_rev"]
+            .as_u64()
+            .ok_or_else(|| invalid("需要 expect_rev"))?;
+        if rev != self.rev {
+            return Err(
+                json!({"code":"STALE_REV","message":"局面已更新，请重新读取。","details":{"current_rev":self.rev}}),
+            );
+        }
+        Ok(())
+    }
+    pub fn write(&mut self, method: &str, p: &Value) -> Result<Value> {
+        self.check_rev(p)?;
+        let window = matches!(self.phase, Phase::Claim | Phase::Rob);
+        if self.ended() || window != (method == "game.resolve") {
+            return Err(error("WRONG_PHASE", "当前阶段不能执行此操作"));
+        }
+        let mut args = p.clone();
+        let obj = args.as_object_mut().unwrap();
+        obj.remove("game_id");
+        obj.remove("expect_rev");
+        let before = self.events.len();
+        let resolved = if window {
+            fields(&args, &["responses", "timed_out"])?;
+            self.rev += 1;
+            // resolve 在收齐并校验三个响应之前不会改变牌局。
+            match self.resolve(&args) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    self.rev -= 1;
+                    return Err(e);
+                }
+            }
+        } else {
+            fields(&args, &["action", "seat"])?;
+            let s: Seat = parse(&p["seat"])?;
+            if self.actor != Some(s) {
+                return Err(error("NOT_YOUR_TURN", "还未轮到该座位"));
+            }
+            let a = action(&p["action"])?;
+            if !self.legal(s).contains(&a) {
+                return Err(error("ILLEGAL_ACTION", "当前无法执行这个动作"));
+            }
+            self.rev += 1;
+            self.act(s, a);
+            None
+        };
+        self.steps.push(
+            json!({"rev":self.rev,"method":method,"params":args,"events":&self.events[before..]}),
+        );
+        let mut result = self.summary();
+        if let Some((chosen, rejected)) = resolved {
+            result["chosen"] = chosen;
+            result["rejected"] = rejected
+        }
+        debug_assert!(self.conserved());
+        Ok(result)
+    }
+    fn conserved(&self) -> bool {
+        let mut n = [0; 34];
+        for t in self
+            .wall
+            .iter()
+            .chain(self.hands.values().flatten())
+            .chain(self.board.rivers.values().flatten())
+            .chain(self.board.singles.values().flatten())
+            .chain(self.board.melds.values().flatten().flat_map(|m| &m.tiles))
+        {
+            n[t.index()] += 1
+        }
+        n[self.map.indicator.index()] += 1;
+        if let Some(x) = self.board.pending {
+            n[x.tile.index()] += 1
+        }
+        n == [4; 34]
+    }
+    pub fn export(&self) -> Value {
+        json!({"replay_version":1,"ruleset":RULESET,"viewer":"full","initial":self.initial,"steps":self.steps})
+    }
+    pub fn load(p: &Value) -> Result<Self> {
+        fields(p, &["game_id", "record", "until_rev"])?;
+        let r = &p["record"];
+        let bad = || error("INCOMPATIBLE_REPLAY", "需要兼容的完整牌谱");
+        if r["viewer"] != "full" || r["ruleset"] != RULESET || r["replay_version"] != 1 {
+            return Err(bad());
+        }
+        let initial = &r["initial"];
+        let steps = r["steps"].as_array().ok_or_else(bad)?;
+        let until = if p.get("until_rev").is_some() {
+            parse(&p["until_rev"])?
+        } else {
+            steps.len()
+        };
+        if until > steps.len() {
+            return Err(bad());
+        }
+        tiles::setup(&json!({"kind":"wall","wall":initial["wall"],"dice":initial["dice"]}))?;
+        match initial["kind"].as_str() {
+            Some("wall") => (),
+            Some("random" | "seeded") => {
+                if initial["shuffle"] != tiles::SHUFFLE {
+                    return Err(bad());
+                }
+                let (dice, wall) = tiles::seeded(string(initial, "seed")?)?;
+                if json!(wall) != initial["wall"] || json!(dice) != initial["dice"] {
+                    return Err(error("REPLAY_MISMATCH", "种子与牌墙不一致"));
+                }
+            }
+            _ => return Err(bad()),
+        }
+        let mut g = Self::start(string(p, "game_id")?.into(), initial.clone())?;
+        for (i, step) in steps.iter().take(until).enumerate() {
+            let mismatch = || json!({"code":"REPLAY_MISMATCH","message":"重放结果与记录不一致","details":{"rev":i+1}});
+            let method = string(step, "method")?;
+            let mut args = step["params"].clone();
+            if !matches!(method, "game.act" | "game.resolve")
+                || step["rev"] != i + 1
+                || !args.is_object()
+            {
+                return Err(mismatch());
+            }
+            args["expect_rev"] = json!(i);
+            args["game_id"] = json!(g.id);
+            g.write(method, &args).map_err(|_| mismatch())?;
+            if step.get("events").is_some() && g.steps[i]["events"] != step["events"] {
+                return Err(mismatch());
+            }
+        }
+        Ok(g)
+    }
+}

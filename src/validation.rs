@@ -1,0 +1,482 @@
+use crate::{model::*, score::rain, tiles::Tile, *};
+use serde_json::json;
+use std::collections::BTreeSet;
+
+pub(crate) fn read_position(x: &Value) -> Result<Position> {
+    let mut p: Position = parse(x)?;
+    if p.ruleset != RULESET {
+        return Err(invalid("规则版本不匹配"));
+    }
+    if p.viewer != "public" && p.seat().is_none() {
+        return Err(invalid("视角错误"));
+    }
+    if p.viewer == "public" && (p.hand.is_some() || p.drawn.is_some()) {
+        return Err(invalid("公开视角不能提供手牌"));
+    }
+    if let Some(m) = p.mapping() {
+        p.lai.get_or_insert(m.lai);
+        p.pi.get_or_insert_with(|| m.pi.to_vec());
+    }
+    if p.hand_sizes.values().any(|&x| x > 14) || p.wall_left.is_some_and(|x| x > 136) {
+        return Err(invalid("张数越界"));
+    }
+    for path in &p.partial {
+        if path != "hand"
+            && !SEATS.iter().any(|s| {
+                ["singles", "rivers", "melds"]
+                    .iter()
+                    .any(|k| path == &format!("{k}.{s:?}"))
+            })
+        {
+            return Err(invalid("未知的 partial 路径"));
+        }
+    }
+    Ok(p)
+}
+
+pub(crate) fn counts(p: &Position) -> std::result::Result<[u8; 34], Value> {
+    let mut n = [0u8; 34];
+    let mut add = |t: Tile, path: String| {
+        n[t.index()] += 1;
+        if n[t.index()] > 4 {
+            Err(
+                json!({"name":"copies","status":"invalid","code":"TOO_MANY_COPIES","path":path,"details":{"tile":t,"known":5,"limit":4}}),
+            )
+        } else {
+            Ok(())
+        }
+    };
+    if let Some(t) = p.indicator {
+        add(t, "indicator".into())?
+    }
+    for (i, &t) in p.hand.iter().flatten().enumerate() {
+        add(t, format!("hand[{i}]"))?
+    }
+    for s in SEATS {
+        for (i, m) in p.groups(s).iter().enumerate() {
+            for (j, &t) in m.tiles.iter().enumerate() {
+                add(t, format!("melds.{s:?}[{i}].tiles[{j}]"))?
+            }
+        }
+        for (k, arr) in [("singles", &p.singles), ("rivers", &p.rivers)] {
+            for (i, &t) in arr.get(&s).into_iter().flatten().enumerate() {
+                add(t, format!("{k}.{s:?}[{i}]"))?
+            }
+        }
+    }
+    if let Some(pending) = p.pending {
+        add(pending.tile, "pending.tile".into())?
+    }
+    Ok(n)
+}
+fn issue(name: &str, code: &str, path: &str) -> Value {
+    json!({"name":name,"status":"invalid","code":code,"path":path})
+}
+fn ok(name: &str) -> Value {
+    json!({"name":name,"status":"valid"})
+}
+fn unknown(name: &str, what: &str) -> Value {
+    json!({"name":name,"status":"unknown","missing":[what]})
+}
+
+fn check_melds(p: &Position) -> Value {
+    let mut insufficient = false;
+    for s in SEATS {
+        let n = p.openings(s);
+        let complete = p.complete("melds", s);
+        let count = p.open_meld_count.get(&s).copied();
+        let opened = p.opened.get(&s).copied();
+        if p.groups(s).len() > 4
+            || count.is_some_and(|v| v > 4 || v < n || (complete && n != v))
+            || opened.is_some_and(|v| {
+                ((complete || n > 0) && v != (n > 0)) || count.is_some_and(|c| v != (c > 0))
+            })
+        {
+            return issue("melds", "OPENING_MISMATCH", &format!("melds.{s:?}"));
+        }
+        for (i, m) in p.groups(s).iter().enumerate() {
+            let bad = || issue("melds", "INVALID_MELD", &format!("melds.{s:?}[{i}]"));
+            if !m.open() && (m.from.is_some() || m.take.is_some()) {
+                return bad();
+            }
+            if !m.open() && m.tiles.is_empty() {
+                insufficient = true;
+                continue;
+            }
+            if m.tiles.len() != m.len_real()
+                || m.from == Some(s)
+                || m.take.is_some_and(|t| !m.tiles.contains(&t))
+            {
+                return bad();
+            }
+            if m.open() && (m.from.is_none() || m.take.is_none()) {
+                insufficient = true
+            }
+            let t = m.tiles[0];
+            if m.kind == Kind::Chi {
+                if t.suit() == 3
+                    || t.rank() > 7
+                    || m.tiles != [t, t.offset(1), t.offset(2)]
+                    || m.from.is_some_and(|from| from.next() != s)
+                {
+                    return bad();
+                }
+            } else if m.tiles.iter().any(|&x| x != t) {
+                return bad();
+            }
+            if m.tiles
+                .iter()
+                .any(|&x| x == tiles::RED || p.mapping().is_some_and(|map| map.special(x)))
+            {
+                return bad();
+            }
+        }
+        if let Some(m) = p.mapping() {
+            if p.single(s).iter().any(|&t| !m.special(t))
+                || p.rivers
+                    .get(&s)
+                    .into_iter()
+                    .flatten()
+                    .any(|&t| m.special(t))
+            {
+                return issue("melds", "SPECIAL_TILE_ZONE", s.name());
+            }
+        } else {
+            insufficient = true
+        }
+    }
+    if insufficient {
+        unknown("melds", "缺少牌面或来源")
+    } else {
+        ok("melds")
+    }
+}
+fn sizes(p: &Position) -> Value {
+    let mut total = p.wall_left.unwrap_or_default()
+        + usize::from(p.indicator.is_some() || p.phase == Some(Phase::Opening))
+        + usize::from(p.pending.is_some());
+    let mut complete =
+        p.wall_left.is_some() && (p.indicator.is_some() || p.phase == Some(Phase::Opening));
+    if let Some(d) = p.drawn
+        && p.hand.as_ref().is_some_and(|h| !h.contains(&d.tile))
+        && !p.partial.iter().any(|v| v == "hand")
+    {
+        return issue("sizes", "DRAW_NOT_IN_HAND", "drawn");
+    }
+    for s in SEATS {
+        let known = if Some(s) == p.seat() {
+            p.hand.as_ref().map(Vec::len)
+        } else {
+            None
+        };
+        let partial = p.partial.iter().any(|v| v == "hand");
+        let size = p
+            .hand_sizes
+            .get(&s)
+            .copied()
+            .or(if partial { None } else { known });
+        if known.is_some_and(|n| n > 14 || size.is_some_and(|k| n > k || (!partial && n != k))) {
+            return issue("sizes", "HAND_SIZE", "hand");
+        }
+        if p.complete("melds", s)
+            && let Some(n) = size
+        {
+            let expected = match p.phase {
+                Some(Phase::Claim | Phase::Rob | Phase::OpeningChoice | Phase::Waiting) => Some(13),
+                Some(Phase::Opening | Phase::Turn) => p.actor.map(|a| if a == s { 14 } else { 13 }),
+                _ => None,
+            };
+            if expected.is_some_and(|e| n + 3 * p.groups(s).len() != e) {
+                return issue("sizes", "HAND_SIZE", s.name());
+            }
+        }
+        total += size.or(known).unwrap_or_default()
+            + p.groups(s).iter().map(Meld::len_real).sum::<usize>()
+            + p.single(s).len()
+            + p.rivers.get(&s).map_or(0, Vec::len);
+        complete &= size.is_some()
+            && ["melds", "rivers", "singles"]
+                .iter()
+                .all(|k| p.complete(k, s));
+    }
+    if total > 136 || complete && total != 136 {
+        return issue("sizes", "TILE_TOTAL", "wall_left");
+    }
+    if complete {
+        ok("sizes")
+    } else {
+        unknown("sizes", "牌张记录不完整")
+    }
+}
+fn check(p: &Position, name: &str) -> Value {
+    match name {
+        "copies" => counts(p).map(|_| ok(name)).unwrap_or_else(|err| err),
+        "sizes" => sizes(p),
+        "melds" => check_melds(p),
+        "mapping" => match p.mapping() {
+            None => unknown(name, "indicator"),
+            Some(m) if p.lai != Some(m.lai) || p.pi.as_deref() != Some(m.pi.as_slice()) => {
+                issue(name, "MAPPING_CONFLICT", "indicator")
+            }
+            _ => ok(name),
+        },
+        _ => unreachable!(),
+    }
+}
+pub(crate) fn consistent(p: &Position) -> Result<[u8; 34]> {
+    for k in ["mapping", "sizes", "melds"] {
+        let result = check(p, k);
+        if result["status"] == "invalid" {
+            return Err(
+                json!({"code":"POSITION_CONFLICT","message":"局面存在矛盾","details":result}),
+            );
+        }
+    }
+    counts(p)
+        .map_err(|v| json!({"code":"POSITION_CONFLICT","message":"同种实牌超过四张","details":v}))
+}
+
+fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
+    let mut actor = p.actor;
+    let mut pending = p.pending;
+    let mut last = None;
+    let mut missing = None;
+    let mut n = match counts(p) {
+        Ok(n) => n,
+        Err(mut bad) => {
+            bad["name"] = json!(name);
+            return Ok(bad);
+        }
+    };
+    let mut rob = p.phase == Some(Phase::Rob);
+    let mut map = p.mapping();
+    let mut groups = p.clone();
+    let mut hand = p.hand.clone();
+    let mut checked = false;
+    for (i, e) in events.iter().enumerate() {
+        let path = format!("events[{i}]");
+        let rev = e["rev"].as_u64().ok_or_else(|| invalid("事件缺少版本"))?;
+        if name == "order" && last.is_some_and(|r| r > rev) {
+            return Ok(issue(name, "REV_ORDER", &path));
+        }
+        last = Some(rev);
+        let k = string(e, "type")?;
+        if !matches!(
+            k,
+            "started"
+                | "indicator"
+                | "draw"
+                | "discard"
+                | "dan_gang"
+                | "jia_gang_pending"
+                | "meld"
+                | "window_closed"
+                | "settled"
+                | "ended"
+        ) {
+            return Err(invalid("未知事件"));
+        }
+        let mut add = vec![];
+        if k == "indicator" {
+            let t = parse(&e["indicator"])?;
+            map = Some(tiles::Mapping::new(t));
+            add.push(t)
+        }
+        if k == "started" {
+            actor = Some(parse(&e["dealer"])?);
+            if e.get("hand").is_some() {
+                hand = Some(parse(&e["hand"])?);
+                add.extend(hand.iter().flatten().copied())
+            }
+        }
+        if k == "window_closed" && e["chosen"].is_null() {
+            actor = pending
+                .take()
+                .map(|v| if rob { v.from } else { v.from.next() })
+        }
+        if matches!(
+            k,
+            "draw" | "discard" | "dan_gang" | "jia_gang_pending" | "meld"
+        ) {
+            let seat: Seat = parse(&e["seat"])?;
+            let own = p.seat() == Some(seat);
+            if k == "meld" {
+                let m: Meld = parse(&e["meld"])?;
+                if matches!(m.kind, Kind::Peng | Kind::Chi | Kind::DianGang) {
+                    if name == "claims" {
+                        checked = true;
+                        if m.kind == Kind::Chi && m.from.is_some_and(|s| s.next() != seat) {
+                            return Ok(issue(name, "NOT_NEXT_SEAT", &path));
+                        }
+                        if pending.is_none() && i == 0 {
+                            missing = Some(unknown(name, "缺少前一张舍牌"))
+                        } else if m.from.is_none() || m.take.is_none() {
+                            missing = Some(unknown(name, "缺少牌组来源"))
+                        } else if !pending.is_some_and(|v| {
+                            Some(v.from) == m.from && Some(v.tile) == m.take && v.from != seat
+                        }) {
+                            return Ok(issue(name, "CLAIM_SOURCE", &path));
+                        }
+                    }
+                    pending = None;
+                    actor = Some(seat);
+                }
+                if m.kind == Kind::JiaGang {
+                    pending = None;
+                    actor = Some(seat)
+                } else {
+                    let mut tiles = m.tiles.clone();
+                    if let Some(t) = m.take
+                        && let Some(idx) = tiles.iter().position(|&x| x == t)
+                    {
+                        tiles.remove(idx);
+                    }
+                    if own && hand.is_some() {
+                        for t in tiles {
+                            remove(&mut hand, t)
+                        }
+                    } else {
+                        add.extend(tiles)
+                    }
+                    groups.melds.entry(seat).or_default().push(m);
+                }
+            } else {
+                if name == "order" {
+                    checked = true;
+                    if actor.is_some_and(|s| s != seat) {
+                        return Ok(issue(name, "TURN_ORDER", &path));
+                    }
+                    if actor.is_none() {
+                        missing = Some(unknown(name, "actor"))
+                    }
+                }
+                if k == "draw" {
+                    if let Some(v) = e.get("tile") {
+                        let t = parse(v)?;
+                        if !own {
+                            return Err(invalid("不得在同视角历史中指定对手摸牌"));
+                        }
+                        add.push(t);
+                        if let Some(h) = &mut hand {
+                            h.push(t)
+                        }
+                    }
+                    actor = Some(seat);
+                    if e["source"] == "hai_di" {
+                        actor = Some(seat.next())
+                    }
+                } else {
+                    let t = parse(&e["tile"])?;
+                    if own && hand.is_some() {
+                        remove(&mut hand, t)
+                    } else {
+                        add.push(t)
+                    }
+                    let end = k == "discard" || k == "dan_gang" && e["replace"] == false;
+                    if k != "dan_gang" {
+                        rob = k == "jia_gang_pending";
+                        pending = Some(Pending {
+                            from: seat,
+                            tile: t,
+                        })
+                    }
+                    if end {
+                        actor = Some(seat.next())
+                    }
+                    if name == "xia_yu" && end {
+                        for target in seat.others() {
+                            if let Some((from, suit)) = rain(&groups, target)
+                                && seat != from
+                                && let Some(m) = map
+                            {
+                                checked = true;
+                                let eligible = |x: Tile| x.suit() == suit && !m.special(x);
+                                if !eligible(t) {
+                                    if own
+                                        && hand
+                                            .as_ref()
+                                            .is_some_and(|h| h.iter().any(|&x| eligible(x)))
+                                    {
+                                        return Ok(issue(name, "MISSED_RAIN", &path));
+                                    }
+                                    if !own || hand.is_none() || !p.partial.is_empty() {
+                                        missing = Some(
+                                            json!({"name":name,"status":"unknown","code":"MISSING_HAND_AT_DISCARD","path":path,"missing":[format!("{seat:?} 当时是否持有可打的普通{}",["万子","饼子","条子"][suit as usize])]}),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if name == "counts" {
+            for t in add {
+                checked = true;
+                n[t.index()] += 1;
+                if n[t.index()] > 4 {
+                    return Ok(issue(name, "TOO_MANY_COPIES", &path));
+                }
+            }
+        }
+    }
+    Ok(missing.unwrap_or_else(|| {
+        if checked {
+            ok(name)
+        } else {
+            unknown(name, "缺少相关事件")
+        }
+    }))
+}
+fn remove(hand: &mut Option<Vec<Tile>>, t: Tile) {
+    if let Some(h) = hand
+        && let Some(i) = h.iter().position(|&x| x == t)
+    {
+        h.remove(i);
+    }
+}
+pub(crate) fn validate(params: &Value, hist: bool) -> Result<Value> {
+    let p = read_position(&params["position"])?;
+    let names = if hist {
+        fields(params, &["position", "events", "checks"])?;
+        ["order", "claims", "counts", "xia_yu"]
+    } else {
+        fields(params, &["position", "checks"])?;
+        ["copies", "sizes", "mapping", "melds"]
+    };
+    let list: Vec<String> = if let Some(v) = params.get("checks") {
+        parse(v)?
+    } else {
+        names.iter().map(|s| s.to_string()).collect()
+    };
+    if list.is_empty() || list.iter().collect::<BTreeSet<_>>().len() != list.len() {
+        return Err(invalid("检查项为空或重复"));
+    }
+    let mut results = vec![];
+    for name in list {
+        if !names.contains(&name.as_str()) {
+            return Err(invalid("未知检查项"));
+        }
+        let r = if hist {
+            history(
+                &p,
+                params["events"]
+                    .as_array()
+                    .ok_or_else(|| invalid("需要事件列表"))?,
+                &name,
+            )?
+        } else {
+            check(&p, &name)
+        };
+        results.push(r);
+    }
+    let status = if results.iter().any(|x| x["status"] == "invalid") {
+        "invalid"
+    } else if results.iter().any(|x| x["status"] == "unknown") {
+        "unknown"
+    } else {
+        "valid"
+    };
+    Ok(json!({"status":status,"checks":results}))
+}

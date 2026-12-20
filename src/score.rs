@@ -1,0 +1,457 @@
+use crate::{model::*, shape::Shapes, tiles::Tile};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+pub(crate) fn base(fan: u32) -> i32 {
+    match fan {
+        0..=5 => 0,
+        6 => 10,
+        7 => 20,
+        8 => 40,
+        9 => 60,
+        _ => 80,
+    }
+}
+pub(crate) fn fraction(n: i32, d: i32) -> Value {
+    let (mut a, mut b) = (n.abs(), d);
+    while b != 0 {
+        (a, b) = (b, a % b)
+    }
+    json!({"num":n/a,"den":d/a})
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Obligations {
+    // 键为潜在清一色和牌者，值为未履行下雨义务的选手。
+    pub missed: Seats<BTreeSet<Seat>>,
+    pub tui_jin: BTreeSet<Seat>,
+}
+pub(crate) struct Evidence<'a> {
+    pub hands: &'a Seats<Vec<Tile>>,
+    pub obligations: &'a Obligations,
+}
+pub(crate) fn rain(p: &Position, target: Seat) -> Option<(Seat, u8)> {
+    let m = p
+        .groups(target)
+        .iter()
+        .filter(|m| m.open())
+        .take(3)
+        .collect::<Vec<_>>();
+    if m.len() != 3 {
+        return None;
+    }
+    let suit = m[0].tiles.first()?.suit();
+    (suit < 3 && m.iter().all(|g| g.tiles.iter().all(|t| t.suit() == suit)))
+        .then_some((m[2].from?, suit))
+}
+
+#[derive(Clone, Default)]
+struct Fan {
+    total: u32,
+    items: Vec<Value>,
+}
+impl Fan {
+    fn add(&mut self, k: &str, n: u32) {
+        if n != 0 {
+            self.items.push(json!({"kind":k,"fan":n}));
+            self.total += n
+        }
+    }
+    fn fixed(&mut self, p: &Position, s: Seat, small: bool) {
+        if small && p.dealer == Some(s) {
+            self.add("dealer", 1)
+        }
+        self.add("open_meld", p.openings(s) as u32);
+        for m in p.groups(s) {
+            match m.kind {
+                Kind::AnGang => self.add("an_gang", 2),
+                Kind::DianGang => self.add("dian_gang", 1),
+                Kind::JiaGang => self.add("jia_gang", 1),
+                _ => (),
+            }
+        }
+        for &t in p.single(s) {
+            if p.lai == Some(t) {
+                self.add("lai", 2)
+            } else {
+                self.add("pi", 1)
+            }
+        }
+    }
+}
+// 行牌中只采用公开已取得的固定番。未成和的番种、点炮和自摸均不预支。
+pub(crate) fn push_obligation(p: &Position, s: Seat, held_pi: usize) -> bool {
+    if held_pi == 0 {
+        return false;
+    }
+    let fixed = per_seat(|x| {
+        let mut f = Fan::default();
+        f.fixed(p, x, false);
+        f.total
+    });
+    let gold = s
+        .others()
+        .into_iter()
+        .any(|a| a.others().into_iter().all(|b| fixed[&a] + fixed[&b] >= 10));
+    gold && s.others().into_iter().any(|other| {
+        let pair = fixed[&s] + fixed[&other];
+        pair < 6 && pair + held_pi as u32 >= 6
+    })
+}
+
+pub(crate) struct Judgment {
+    pub summary: Value,
+    pub full: Value,
+}
+impl Judgment {
+    pub fn can_hu(&self) -> bool {
+        self.summary["can_hu"] == true
+    }
+    pub fn rejected(src: Source, code: &str) -> Self {
+        let r = json!({"source":src,"can_hu":false,"reasons":[{"code":code}]});
+        Self {
+            summary: r.clone(),
+            full: r,
+        }
+    }
+    fn rank(&self, w: Seat) -> (u8, i64, bool, i64) {
+        (
+            match self.summary["can_hu"].as_bool() {
+                Some(true) => 2,
+                None => 1,
+                _ => 0,
+            },
+            self.full["settlement"]["delta"][w.name()]["num"]
+                .as_i64()
+                .unwrap_or(0),
+            self.full["hard"] == true,
+            self.full["self_fan"].as_i64().unwrap_or(0),
+        )
+    }
+}
+
+pub(crate) fn judge(
+    p: &Position,
+    w: Seat,
+    tile: Tile,
+    src: Source,
+    shapes: &Shapes,
+    evidence: Option<&Evidence>,
+) -> Judgment {
+    let no = |code| Judgment::rejected(src, code);
+    if src.from.is_some() && p.lai == Some(tile) {
+        return no("LAI_NOT_CLAIMABLE");
+    }
+    if shapes.pi {
+        return no("PI_IN_HAND");
+    }
+    if !shapes.formed {
+        return no("INVALID_SHAPE");
+    }
+    if p.openings(w) == 0 {
+        return no("NOT_OPENED");
+    }
+    if shapes.legal.is_empty() {
+        return no("INVALID_PAIR");
+    }
+    let mut best = None;
+    let mut alternatives = vec![];
+    for shape in &shapes.legal {
+        let mut patterns = shape.patterns.clone();
+        match src.kind {
+            Origin::QiangGang => patterns.push("qiang_gang"),
+            Origin::GangShangHua => patterns.push("gang_shang_hua"),
+            Origin::HaiDi => patterns.push("hai_di"),
+            _ => (),
+        }
+        let small = patterns.is_empty();
+        if small && shapes.lai_count > 1 {
+            continue;
+        }
+        let wind = patterns.contains(&"feng_yi_se");
+        let mut own = Fan::default();
+        if !wind {
+            for (i, name) in patterns.iter().enumerate() {
+                own.add(name, if i == 0 { 3 } else { 1 })
+            }
+        }
+        if src.from.is_none() {
+            own.add("zi_mo", 1)
+        }
+        if shape.hard {
+            own.add("hard", 1)
+        }
+        own.fixed(p, w, small);
+        let mut missing = vec![];
+        for key in ["melds", "singles"] {
+            for s in SEATS {
+                if !p.complete(key, s) {
+                    missing.push(format!("{key}.{s:?}"))
+                }
+            }
+        }
+        if small && p.dealer.is_none() {
+            missing.push("dealer".to_owned())
+        }
+        let mut fan_by_seat = json!({});
+        let mut reasons = vec![];
+        let mut amounts = Seats::new();
+        let mut uncertain = false;
+        let mut all_ten = true;
+        let mut all_known = true;
+        for s in w.others() {
+            let mut f = own.clone();
+            f.fixed(p, s, small);
+            if src.from == Some(s) {
+                f.add("dian_pao", 1)
+            }
+            let known = p.complete("singles", w)
+                && p.complete("singles", s)
+                && p.complete("melds", s)
+                && (!small || p.dealer.is_some());
+            all_known &= known;
+            fan_by_seat[s.name()] = if known && !wind {
+                json!(f.total)
+            } else {
+                Value::Null
+            };
+            if !wind && f.total < 6 {
+                if known {
+                    reasons.push(
+                        json!({"code":"INSUFFICIENT_FAN","seat":s,"fan":f.total,"required":6}),
+                    )
+                } else {
+                    uncertain = true
+                }
+            }
+            all_ten &= f.total >= 10;
+            amounts.insert(s, f);
+        }
+        let ok = if !reasons.is_empty() {
+            Some(false)
+        } else if uncertain {
+            None
+        } else {
+            Some(true)
+        };
+        let mut summary = json!({"source":src,"can_hu":ok,"fan_by_seat":fan_by_seat});
+        if !reasons.is_empty() {
+            summary["reasons"] = json!(reasons)
+        }
+        if uncertain {
+            summary["missing"] = json!(missing)
+        }
+        let gold = wind || all_ten;
+        if gold {
+            summary["jin_ding"] = json!(true)
+        }
+        let mut full = summary.clone();
+        full["size"] = json!(if small { "xiao_hu" } else { "da_hu" });
+        full["patterns"] = json!(patterns);
+        full["hard"] = json!(shape.hard);
+        if !shape.replacements.is_empty() {
+            full["replacements"] = json!(
+                shape
+                    .replacements
+                    .iter()
+                    .map(|t| json!({"tile":p.lai,"as":t}))
+                    .collect::<Vec<_>>()
+            )
+        }
+        full["opened"] = json!(true);
+        full["open_meld_count"] = json!(p.openings(w));
+        full["items"] = json!(own.items);
+        full["self_fan"] = if wind || !p.complete("singles", w) || (small && p.dealer.is_none()) {
+            Value::Null
+        } else {
+            json!(own.total)
+        };
+        if (gold || !all_known) && p.previous_jin_ding.is_none() {
+            missing.push("previous_jin_ding".to_owned())
+        }
+        full["settlement"] = Value::Null;
+        if ok == Some(true) && missing.is_empty() {
+            let mut liabilities = vec![];
+            let mut charge = |s: Seat, k: &str, why: &str| {
+                liabilities.push((s, json!({"seat":s,"kind":k,"reason":why})))
+            };
+            if let Some(s) = src.from {
+                if src.kind == Origin::QiangGang {
+                    charge(s, "cheng_bao", "qiang_gang")
+                }
+                if p.groups(w).len() == 4 && src.kind != Origin::QiangGang {
+                    if let Some(ev) = evidence {
+                        if !ev.hands[&s]
+                            .iter()
+                            .all(|t| t.is_jiang() && !p.mapping().unwrap().special(*t))
+                        {
+                            charge(s, "cheng_bao", "quan_qiu_ren")
+                        }
+                    } else {
+                        missing.push("quan_qiu_ren_exemption".into())
+                    }
+                }
+            }
+            if patterns.contains(&"qing_yi_se") && p.openings(w) >= 3 {
+                if let Some((from, _)) = rain(p, w) {
+                    charge(from, "cheng_bao", "qing_yi_se");
+                    if let Some(ev) = evidence {
+                        if let Some(missed) = ev.obligations.missed.get(&w) {
+                            for &s in missed {
+                                charge(s, "pei_bao", "xia_yu")
+                            }
+                        }
+                    } else {
+                        missing.push("xia_yu_history".into())
+                    }
+                } else {
+                    missing.push("third_opening_from".into())
+                }
+            }
+            if let Some(ev) = evidence {
+                for &s in &ev.obligations.tui_jin {
+                    if s != w {
+                        charge(s, "cheng_bao", "tui_jin")
+                    }
+                }
+            }
+            if missing.is_empty() {
+                full["settlement"] = settle(p, w, &amounts, wind, gold, liabilities)
+            }
+        }
+        if !missing.is_empty() {
+            full["missing"] = json!(missing)
+        }
+        let current = Judgment { summary, full };
+        if best
+            .as_ref()
+            .is_none_or(|b: &Judgment| current.rank(w) > b.rank(w))
+        {
+            if let Some(old) = best.replace(current) {
+                alternatives.push(old.full);
+            }
+        } else {
+            alternatives.push(current.full);
+        }
+    }
+    let mut selected = best.unwrap_or_else(|| no("TOO_MANY_LAI"));
+    if !alternatives.is_empty() {
+        selected.full["alternatives"] = Value::Array(alternatives)
+    }
+    selected
+}
+
+fn settle(
+    p: &Position,
+    w: Seat,
+    amounts: &Seats<Fan>,
+    wind: bool,
+    gold: bool,
+    liabilities: Vec<(Seat, Value)>,
+) -> Value {
+    let closed = |s: Seat| p.groups(s).is_empty() && p.single(s).is_empty();
+    let san_yang = w.others().into_iter().all(closed);
+    let prev = p.previous_jin_ding.flatten();
+    let double = p.lai.is_some_and(|t| t.suit() == 3 || t.is_jiang());
+    let mut lines = Vec::new();
+    let mut payments = per_seat(|_| 0);
+    for (&s, f) in amounts {
+        let base = if gold { 100 } else { base(f.total) };
+        let extra = double || (gold && (prev == Some(w) || prev == Some(s)));
+        let multiplier = if extra { 2 } else { 1 }
+            * if san_yang {
+                4
+            } else if closed(s) {
+                2
+            } else {
+                1
+            };
+        let amount = base * multiplier;
+        payments.insert(s, amount);
+        lines.push(json!({"seat":s,"items":f.items,"fan":if wind{None}else{Some(f.total)},"base":fraction(base,1),"multiplier":multiplier,"amount":fraction(amount,1)}))
+    }
+    let payers = liabilities.iter().map(|(s, _)| *s).collect();
+    let delta = distribute(w, &payments, &payers);
+    json!({"kind":"hu","seat":w,"jin_ding":gold,"lines":lines,"liability":liabilities.into_iter().map(|(_,x)|x).collect::<Vec<_>>(),"delta":delta})
+}
+
+pub(crate) fn distribute(w: Seat, payments: &Seats<i32>, payers: &BTreeSet<Seat>) -> Seats<Value> {
+    let total = payments.values().sum();
+    per_seat(|s| {
+        if s == w {
+            fraction(total, 1)
+        } else if payers.is_empty() {
+            fraction(-payments[&s], 1)
+        } else if payers.contains(&s) {
+            fraction(-total, payers.len() as i32)
+        } else {
+            fraction(0, 1)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Seat::*;
+    use crate::tiles::RED;
+    #[test]
+    fn r14_r18_exact_payments() {
+        let delta = distribute(
+            A,
+            &Seats::from([(B, 40), (C, 60), (D, 60)]),
+            &BTreeSet::from([B, C, D]),
+        );
+        assert_eq!(delta[&A], fraction(160, 1));
+        for s in [B, C, D] {
+            assert_eq!(delta[&s], json!({"num":-160,"den":3}))
+        }
+        let single = distribute(
+            A,
+            &Seats::from([(B, 60), (C, 60), (D, 60)]),
+            &BTreeSet::from([D]),
+        );
+        assert_eq!(single[&D], fraction(-180, 1));
+    }
+    #[test]
+    fn m16_red_counts_for_push_and_all_pairs_must_reach_six() {
+        let mut p = Position {
+            lai: Some(Tile(13)),
+            singles: Seats::from([
+                (A, vec![Tile(13); 4]),
+                (B, vec![Tile(11); 3]),
+                (C, vec![RED; 2]),
+                (D, vec![Tile(12); 3]),
+            ]),
+            ..Default::default()
+        };
+        assert!(push_obligation(&p, C, 1));
+        assert!(!push_obligation(&p, C, 0));
+        p.singles.get_mut(&C).unwrap().push(RED);
+        assert!(!push_obligation(&p, C, 1));
+    }
+    #[test]
+    fn m13_m14_m17_multipliers() {
+        let mut p = Position {
+            lai: Some(Tile(14)),
+            previous_jin_ding: Some(Some(B)),
+            singles: per_seat(|_| vec![RED]),
+            ..Default::default()
+        };
+        let fan = Seats::from([
+            (B, Fan::default()),
+            (C, Fan::default()),
+            (D, Fan::default()),
+        ]);
+        let delta = |p: &Position| settle(p, A, &fan, true, true, vec![])["delta"].clone();
+        assert_eq!(delta(&p)["A"], fraction(400, 1));
+        p.previous_jin_ding = Some(Some(A));
+        assert_eq!(delta(&p)["A"], fraction(600, 1));
+        p.lai = Some(Tile(13));
+        assert_eq!(delta(&p)["A"], fraction(600, 1));
+        p.singles.clear();
+        p.lai = Some(Tile(14));
+        p.previous_jin_ding = Some(None);
+        assert_eq!(delta(&p)["A"], fraction(1200, 1));
+    }
+}

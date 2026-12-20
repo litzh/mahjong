@@ -1,0 +1,221 @@
+use crate::{
+    model::*,
+    score::judge,
+    shape,
+    tiles::Tile,
+    validation::{consistent, read_position},
+    *,
+};
+use serde_json::json;
+
+fn selected(v: &Value) -> Result<Vec<Tile>> {
+    let Some(x) = v.get("tiles") else {
+        return Ok(Tile::all().collect());
+    };
+    let ts: Vec<Tile> = parse(x)?;
+    let mut unique = ts.clone();
+    unique.sort();
+    unique.dedup();
+    if unique.is_empty() || ts.len() != unique.len() {
+        return Err(invalid("候选牌不能为空或重复"));
+    }
+    Ok(unique)
+}
+fn sources(v: &Value, w: Seat) -> Result<Vec<Source>> {
+    if let Some(x) = v.get("sources") {
+        let list: Vec<Source> = parse(x)?;
+        if list.is_empty() || list.iter().any(|s| !s.valid(w)) {
+            return Err(invalid("来牌来源错误"));
+        }
+        return Ok(list);
+    }
+    let mut list = vec![Source {
+        kind: Origin::ZiMo,
+        from: None,
+    }];
+    list.extend(SEATS.into_iter().filter(|s| *s != w).map(|s| Source {
+        kind: Origin::DianPao,
+        from: Some(s),
+    }));
+    Ok(list)
+}
+fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<Value>> {
+    let mut list = vec![];
+    let srcs = sources(args, s)?;
+    for tile in selected(args)? {
+        let mut hand = p.hand.clone().unwrap();
+        hand.push(tile);
+        let shapes = shape::solve(p.mapping().unwrap(), &hand, p.groups(s));
+        if !shapes.formed && args.get("tiles").is_none() {
+            continue;
+        }
+        let left = 4 - counts[tile.index()];
+        let by_source: Vec<_> = srcs
+            .iter()
+            .map(|&src| {
+                if left == 0 {
+                    score::Judgment::rejected(src, "NO_UNSEEN_COPIES").summary
+                } else {
+                    judge(p, s, tile, src, &shapes, None).summary
+                }
+            })
+            .collect();
+        list.push(json!({"tile":tile,"unseen":left,"shape":shapes.formed,"by_source":by_source}))
+    }
+    Ok(list)
+}
+pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
+    match method {
+        "rules.tiles" => {
+            fields(args, &["indicator"])?;
+            let t = parse(&args["indicator"])?;
+            return Ok(json!(tiles::Mapping::new(t)));
+        }
+        "validate.position" | "validate.history" => {
+            return validation::validate(args, method == "validate.history");
+        }
+        "analysis.counts" => fields(args, &["position", "tiles"])?,
+        "analysis.waits" => fields(args, &["position", "tiles", "sources"])?,
+        "analysis.discards" => fields(args, &["position", "actions"])?,
+        "analysis.hu" => fields(args, &["position", "tile", "source", "events"])?,
+        _ => return Err(error("UNKNOWN_METHOD", "未知分析方法")),
+    }
+    let mut p = read_position(&args["position"])?;
+    let n = consistent(&p)?;
+    if method == "analysis.counts" {
+        let mut output = json!({});
+        for tile in selected(args)? {
+            let k = n[tile.index()];
+            output[tile.code()] = json!({"known":k,"unseen":4-k})
+        }
+        return Ok(json!({"counts":output}));
+    }
+    let s = p.seat().ok_or_else(|| invalid("需要本人视角"))?;
+    let incoming = if method == "analysis.hu" {
+        let source: Source = parse(&args["source"])?;
+        if !source.valid(s) {
+            return Err(invalid("来牌来源错误"));
+        }
+        Some((parse::<Tile>(&args["tile"])?, source))
+    } else {
+        None
+    };
+    let mut missing = vec![];
+    if p.indicator.is_none() {
+        missing.push("indicator".to_owned())
+    }
+    if p.hand.is_none() || p.partial.iter().any(|v| v == "hand") {
+        missing.push("hand".to_owned())
+    }
+    if !p.complete("melds", s) || p.groups(s).iter().any(|m| m.tiles.is_empty()) {
+        missing.push(format!("melds.{s:?}"))
+    }
+    if !missing.is_empty() {
+        let mut x = json!({"missing":missing});
+        if method == "analysis.hu" {
+            x["can_hu"] = Value::Null
+        }
+        return Ok(x);
+    }
+    let mapping = p.mapping().unwrap();
+    let total = p.hand.as_ref().unwrap().len() + p.groups(s).len() * 3;
+    if let Some((tile, src)) = incoming {
+        if let Some(pending) = p.pending {
+            if tile != pending.tile
+                || src.from != Some(pending.from)
+                || ((src.kind == Origin::QiangGang) != (p.phase == Some(Phase::Rob)))
+            {
+                return Err(invalid("待决牌不符"));
+            }
+        } else if let Some(draw) = p.drawn {
+            if draw.tile != tile || src.kind != draw.source.origin() {
+                return Err(invalid("本次摸牌不符"));
+            }
+        } else if n[tile.index()] == 4 {
+            return Ok(score::Judgment::rejected(src, "NO_UNSEEN_COPIES").full);
+        }
+        let mut hand = p.hand.clone().unwrap();
+        if p.drawn.is_none() {
+            hand.push(tile)
+        }
+        if hand.len() + 3 * p.groups(s).len() != 14 {
+            return Err(invalid("加入来牌后的组合张数应为 14"));
+        }
+        let shapes = shape::solve(mapping, &hand, p.groups(s));
+        let mut result = judge(&p, s, tile, src, &shapes, None).full;
+        if let Some(events) = args.get("events") {
+            // 事件截至当前局面。以片段起点为基准，不能在终点局面上重复累加。
+            let checked = validation::validate(
+                &json!({"position":{"ruleset":RULESET,"viewer":s},"events":events}),
+                true,
+            )?;
+            if checked["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["status"] == "invalid" && c["name"] != "xia_yu")
+            {
+                return Err(
+                    json!({"code":"POSITION_CONFLICT","message":"历史事件存在矛盾","details":checked}),
+                );
+            }
+            result["history_check"] = checked;
+        }
+        return Ok(result);
+    }
+    if method == "analysis.waits" {
+        if total != 13 {
+            return Err(invalid("听牌分析需要来牌前的手牌"));
+        }
+        return Ok(json!({"waits":waits(&p,s,&n,args)?}));
+    }
+    if total != 14 || p.phase.is_some_and(|ph| ph != Phase::Turn) || p.actor.is_some_and(|a| a != s)
+    {
+        return Err(invalid("舍牌分析需要本人摸打阶段"));
+    }
+    let mut hand = p.hand.clone().unwrap();
+    hand.sort();
+    hand.dedup();
+    let candidates: Vec<_> = hand
+        .into_iter()
+        .map(|tile| {
+            if mapping.special(tile) {
+                Action::DanGang {
+                    tile,
+                    replace: false,
+                }
+            } else {
+                Action::Discard { tile }
+            }
+        })
+        .collect();
+    let actions = if let Some(xs) = args.get("actions") {
+        parse::<Vec<Action>>(xs)?
+    } else {
+        candidates.clone()
+    };
+    let mut options = vec![];
+    p.drawn = None;
+    for act in actions {
+        if !candidates.contains(&act) {
+            return Err(invalid("无效的舍牌候选动作"));
+        }
+        let mut after = p.clone();
+        let tile = match act {
+            Action::Discard { tile } => {
+                after.rivers.entry(s).or_default().push(tile);
+                tile
+            }
+            Action::DanGang { tile, .. } => {
+                after.singles.entry(s).or_default().push(tile);
+                tile
+            }
+            _ => unreachable!(),
+        };
+        let h = after.hand.as_mut().unwrap();
+        h.remove(h.iter().position(|&t| t == tile).unwrap());
+        // 只移动实牌，不从已见牌中扣除舍牌。
+        options.push(json!({"action":act,"waits":waits(&after,s,&n,args)?}))
+    }
+    Ok(json!({"options":options}))
+}

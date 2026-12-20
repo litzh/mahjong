@@ -1,0 +1,352 @@
+# 武汉麻将口口番 · JSON Lines 协议
+
+**实现版 v0.1.0** · 协议版本 `v=1` · 规则集 `wuhan-2025-v0.4`
+
+[引擎设计](引擎设计.md) · [规则用例](../武汉麻将口口番-规则用例.md)
+
+真人对战从第 3、4 节开始。手工录入一副打到一半的牌，可以直接看第 5、6 节，不需要先启动对局。下文以 `jsonl` 标记实际逐行报文，请求在前、响应在后。表格中的 `?` 表示字段可省略，实际字段名不带问号。
+
+## 1. 通信约定
+
+- 进程从 stdin 读请求，向 stdout 写响应。UTF-8，每行一个 JSON 对象，输出以 LF 结束并立即刷新。日志只写 stderr，日志不打印种子、牌墙和手牌。收到 EOF 后退出。
+- 一次请求恰有一次响应，按输入顺序处理。首版不主动推送。上层在成功操作后用 `game.view` 或 `game.events` 读取各自视角。
+- 请求含 `v`、`id`、`method`、`params`。版本为整数，`id` 为进程内唯一的非空字符串，`params` 为对象。响应回显 `v`、`id`，并且只含 `result` 或 `error` 之一。行无法解析时用 `id:null`，下一行仍可处理。
+- 未声明的请求字段、重复键、非法枚举按输入错误处理。客户端应容忍新增的响应字段。改变已有字段含义须升协议版本。规则版本、洗牌版本和牌谱版本独立保存。
+- 同一进程中改变对局的请求按 `id` 去重，先查缓存。原样重发直接返回原响应，不再检查版本。复用同一写请求编号但更换内容返回 `ID_CONFLICT`。更正错误或刷新局面后用新编号。重启后用牌谱恢复，不能依赖原进程的缓存。
+
+### 1.1 角色和状态
+
+一个进程接受一名可信上层调用方。启动时选定 `play`（默认）或 `study`，不能用请求切换。上层认证玩家、绑定座位、决定展示哪些辅助结果。不要把 stdin 或未过滤的响应直接转发给玩家。
+
+| 方法 | 用途 | 可用范围 |
+| --- | --- | --- |
+| `engine.info`、`rules.tiles` | 协议能力、牌面映射 | 两种模式，无需对局 |
+| `game.create`、`game.view`、`game.events` | 开局、按视角读取 | 两种模式 |
+| `game.act`、`game.resolve` | 单人行动、一次裁决三家响应 | 两种模式，仅上层写入 |
+| `game.random_action` | 为指定座位抽取一个合法动作，供补位和测试 | 两种模式，只读该座位的动作列表 |
+| `validate.position`、`validate.history` | 校验局面或事件 | 两种模式，只读请求内的数据 |
+| `analysis.counts`、`analysis.waits`、`analysis.discards`、`analysis.hu` | 算牌、分来源听牌、舍牌比较、判和解释 | 两种模式，只读请求内的数据 |
+| `replay.export` | 导出指定视角的记录 | 完整记录只允许运行在研究模式或已终局的可信上层取得 |
+| `replay.load`、`case.list`、`case.run` | 还原、分支和回归测试 | 仅研究模式 |
+
+```jsonl
+{"v":1,"id":"i1","method":"engine.info","params":{}}
+{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":1}}
+```
+
+### 1.2 并发与重试
+
+`game_id` 是上层给一副牌分配的非空字符串。创建成功时 `rev=0`。每条成功的 `game.act` 或 `game.resolve` 使 `rev` 加 1，包括自动摸牌和结算在内。写请求必须带 `game_id`、`expect_rev`。不匹配时返回 `STALE_REV` 并给出当前版本。读请求和错误不推进状态。
+
+一个进程仅创建或加载一副。新副、分支用新进程和新 `game_id`。上层应串行提交写操作，响应窗口内保留三家意图直到一并送交引擎。不能用 B 的提交改变 C 正在响应的局面。
+
+## 2. 牌码与术语
+
+### 2.1 牌面
+
+每张实牌用一个区分大小写的双字符字符串表示。正则为 `^(?:[1-9][wbt]|[1-7]z)$`。多张牌用数组，允许重复。按万、饼、条、字，各组数字升序排列，牌墙、舍牌和历史事件保留原顺序。
+
+| 花色 | 牌码 | 含义 |
+| --- | --- | --- |
+| 万子 | `1w`–`9w` | 一万至九万 |
+| 饼子（筒子） | `1b`–`9b` | 一饼至九饼 |
+| 条子 | `1t`–`9t` | 一条至九条 |
+| 字牌 | `1z`、`2z`、`3z`、`4z`、`5z`、`6z`、`7z` | **东、南、西、北、中、发、白** |
+
+不要沿用日麻字牌顺序。`5z` 永远表示红中。手牌和动作均传本来的牌码。举例来说，癞子 `5b` 代 `8w` 时手牌仍写 `"5b"`，代牌解释另记 `{"tile":"5b","as":"8w"}`。不接受 `123w`、`0b`、`8z`、`pi`、`lai`、`?` 作为单张牌。
+
+### 2.2 皮、癞、番、口
+
+| 字段 | 类型 | 解释 |
+| --- | --- | --- |
+| `indicator` | 牌码 | 单独亮出的癞子指示牌，计入已见实牌一次 |
+| `pi` | 牌码数组 | 本副所有皮子**牌面**，包含固定皮子红中。按牌码顺序排列，不能据数组长度推算实牌张数 |
+| `lai` | 牌码 | 本副唯一癞子牌面 |
+| `fan` | 非负整数 | 一笔番数。逐家合计用 `fan_by_seat`，未乘倍数 |
+| `opened` | 布尔值 | 是否已开口。仅有暗杠或单张杠时为 `false` |
+| `open_meld_count` | 非负整数 | 开口组数。吃、碰、点杠各增加一组。加杠沿用原碰，暗杠和单张杠不增加组数 |
+
+“口”保留术语 `kou`，本版协议不单独传输口数。研究时可根据牌组和动作记录区分点杠、碰后加杠和暗杠。前两者均为 1 口 2 番，暗杠为 0 口 2 番。起和门槛按逐家 `fan` 判断。
+
+`rules.tiles` 只需要 `indicator`。数牌按同花色 1 至 9 循环。字牌定皮癞按东、南、西、北、发、白循环，翻中与翻北的映射相同。映射不改变顺子的合法范围。
+
+```jsonl
+{"v":1,"id":"p04","method":"rules.tiles","params":{"indicator":"4b"}}
+{"v":1,"id":"p04","result":{"indicator":"4b","pi":["3b","4b","5z"],"lai":"5b"}}
+{"v":1,"id":"p10","method":"rules.tiles","params":{"indicator":"1w"}}
+{"v":1,"id":"p10","result":{"indicator":"1w","pi":["1w","9w","5z"],"lai":"2w"}}
+{"v":1,"id":"p31","method":"rules.tiles","params":{"indicator":"4z"}}
+{"v":1,"id":"p31","result":{"indicator":"4z","pi":["3z","4z","5z"],"lai":"6z"}}
+{"v":1,"id":"p34","method":"rules.tiles","params":{"indicator":"5z"}}
+{"v":1,"id":"p34","result":{"indicator":"5z","pi":["3z","4z","5z"],"lai":"6z"}}
+```
+
+P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 张。两个结果的 `pi` 一样，被指示牌占用的实牌不同。
+
+### 2.3 和牌与其他术语
+
+通用操作用英文，麻将专用词优先用不带声调的拼音，多音节用下划线分词。和牌的“和”读 hú，协议统一写作 `hu`，包括动作、方法、返回字段、番种和终局类型。中文规则说明沿用“和牌、点炮、开口”。
+
+| 含义 | 协议表示 |
+| --- | --- |
+| 座位、庄家 | `seat`、`dealer`，取 `A`、`B`、`C`、`D`，逆时针循环。座位和字牌分别编码 |
+| 和牌、普通自摸、点炮、抢杠 | 动作 `hu`，来源 `zi_mo`、`dian_pao`、`qiang_gang` |
+| 杠后补牌自摸、海底自摸 | 来源 `gang_shang_hua`、`hai_di`，各自同时计自摸一次 |
+| 小和、大和、硬和、软和 | `size` 为 `xiao_hu` 或 `da_hu`，`hard` 为布尔值 |
+| 番种 | `patterns` 数组，可取 `peng_peng_hu`、`qing_yi_se`、`feng_yi_se`、`jiang_yi_se`、`qiang_gang`、`gang_shang_hua`、`hai_di` |
+| 金顶、承包、陪包、下雨、推金 | `jin_ding`、`cheng_bao`、`pei_bao`、`xia_yu`、`tui_jin` |
+| 七皮、十杠、荒庄 | `qi_pi`、`shi_gang`、`huang_zhuang` |
+
+## 3. 创建一副牌
+
+`game.create` 必填 `game_id`、`ruleset`、`dealer`、`setup`。可选 `previous_jin_ding` 为上一副金顶和牌者的座位，首副或上副无金顶和牌者时为 `null`，创建时默认 `null`。累计分由上层维护。
+
+| `setup.kind` | 附加字段 | 语义 |
+| --- | --- | --- |
+| `random` | 无 | 引擎生成私有种子，按所选规则集的默认算法开局 |
+| `seeded` | `seed`、`shuffle` | 固定种子。种子使用无前导零的十进制字符串，含 `"0"`，范围为无符号 256 位，避免 JSON 数值精度丢失 |
+| `wall` | `wall`、`dice` | 136 张逻辑牌序，每种正好 4 张。骰子为两个 1 至 6 的整数，记录开牌信息，不再切牌 |
+
+**一条固定种子请求**。响应不回传种子。
+
+```jsonl
+{"v":1,"id":"s1","method":"game.create","params":{"game_id":"experiment-42","ruleset":"wuhan-2025-v0.4","dealer":"A","setup":{"kind":"seeded","seed":"42","shuffle":"chacha20-fy-v1"}}}
+{"v":1,"id":"s1","result":{"game_id":"experiment-42","rev":0,"phase":"opening","actor":"A","wall_left":82}}
+```
+
+### 3.1 复现约定
+
+`chacha20-fy-v1` 把种子写为 32 字节小端密钥，用 ChaCha20 生成字节流，96 位 nonce 全零，初始块计数器为 0。按小端顺序读无符号 32 位数。取小于 `n` 的均匀整数时，丢弃所有不小于 `floor(2^32 / n) × n` 的值，首次接受的值对 `n` 取余。
+
+先取两次 `n=6` 各加 1 作为骰子。按第 2 节牌序，每种连续四张，构成初始数组。对 `i=135` 递减至 `1`，用 `n=i+1` 取下标 `j`，交换 `i,j`。洗牌结果直接作为**从开牌点起算的逻辑牌墙**。首版不模拟四面物理码墩，骰子用于记录和展示。测试中固定了两组完整牌墙。种子 `"0"` 的骰子为 1、1，指示牌为 `1t`。种子 `"42"` 的骰子为 6、2，指示牌为 `7z`。
+
+下标从 0 开始，座位从庄家起逆时针编号 0–3。
+
+| 下标 | 用途 |
+| --- | --- |
+| 0–47 | 每轮各家依序取 4 张，共 3 轮 |
+| 48、52 | 庄家再取两张 |
+| 49、50、51 | 下家、对家、上家各取一张 |
+| 53 | 预留指示牌，庄家首打前不可见 |
+| 54–135 | 余 82 张。正常摸牌从 54 递增，补牌从 135 递减，海底按 E01–E06 停止 |
+
+### 3.2 读取局面和事件
+
+`game.view` 传 `game_id` 和 `viewer`。后者取 `public` 或一个座位。结果含 `game_id`、`rev`、`position`（第 5 节），座位视角另含 `legal_actions` 数组，仅列本人的合法动作。无行动权返回空数组。公开视角没有此字段。原始手牌和动作列表只发给对应玩家。
+
+`game.random_action` 传 `game_id,expect_rev,seat,bot_seed`。补位种子与牌墙种子格式相同，但必须独立生成。返回 `{rev,action}`，无行动权时 `action:null`。同版本、同座位、同补位种子的结果固定。由上层把动作交给 `game.act` 或并入 `game.resolve`，单独查询不改变状态。
+
+`game.events` 传 `game_id`、`viewer`、`after_rev`，返回 `{game_id,rev,events}`。取版本严格大于 `after_rev` 的可见事件，传 `-1` 从开局读取。每个事件有 `rev`、`type`，同版本内按数组顺序执行。调用方保存响应的 `rev` 作游标。重复读取不推进牌局。
+
+| 主要事件 `type` | 附带信息 |
+| --- | --- |
+| `started` | `dealer,dice,wall_left`，座位视角另有自己的 `hand` |
+| `indicator` | `indicator,pi,lai`，只在首打锁定后产生 |
+| `draw` | `seat,source,wall_left`，来源为 `normal`、`replacement`、`hai_di`，仅本人另见 `tile` |
+| `discard`、`jia_gang_pending` | `seat,tile`，后者暂未升级原碰 |
+| `meld`、`dan_gang` | `seat,meld` 或 `seat,tile,replace`。加杠更新原碰，暗杠按视角隐藏牌面 |
+| `window_closed` | `chosen` 为胜出的 `{seat,action}` 或 `null`，不公开落选意图 |
+| `settled`、`ended` | 分别携带 `entry` 和 `outcome`，终局另含各家亮出的 `hands` |
+
+## 4. 行牌和响应
+
+所有动作以 `type` 区分。手牌身份由引擎验证，来牌、点炮者和番数均从当前状态推导。调用者不能指定摸牌、宣称“我有 6 番”或替别人补牌。
+
+| 动作 | 额外字段 | 可用阶段及含义 |
+| --- | --- | --- |
+| `discard` | `tile` | `opening` 锁定首打，或 `turn` 打普通牌。映射已知时特殊牌必须用 `dan_gang` |
+| `dan_gang` | `tile,replace` | `turn` 或 `opening_choice`。红中、皮子、癞子单张杠。`replace` 必须为布尔值，否表示不补、结束回合。首打仅允许操作已锁定的牌 |
+| `an_gang` | `tile` | `turn`，四张同牌暗杠 |
+| `jia_gang` | `tile` | `turn`，对原碰发起加杠，先进入 `rob` |
+| `chi` | `use` | `claim`，手中取出两张牌，按升序传，如 `["2w","3w"]`，不含桌上来牌 |
+| `peng`、`dian_gang` | 无 | `claim`，从手中取两张或三张相同的牌 |
+| `hu` | 无 | `turn`、`hai_di` 自摸和，或 `claim`、`rob` 报和 |
+| `pass` | 无 | `claim`、`rob` 放弃本次响应，或 `hai_di` 放弃本次自摸和 |
+
+`game.act` 提交 `game_id,expect_rev,seat,action`，用于当前一名行牌人。单张杠不补也照常计番，无人可认领。首打特殊牌暂按[设计稿第 7 节](引擎设计.md)处理。
+
+`game.resolve` 提交 `game_id,expect_rev,responses`，用于 `claim`、`rob`。键必须恰好为来源以外的三个座位，值各为一个动作。可选 `timed_out` 列出上层超时判过的座位，其动作须为 `pass`。缺席位、错版本、格式错误整批拒绝。格式正确但资格不符的响应视作过，结果中 `rejected` 按座位列出原因，限上层分别转告本人。按 W01–W14 裁决，不按键顺序裁决。
+
+两种写操作成功后均返回 `game_id,rev,phase`，有唯一行牌人时带 `actor`，在响应阶段带 `pending`。裁决结果另有 `chosen,rejected`。终局带 `outcome`。以下是独立于上例的随机一副，假定首打为普通牌、B 可吃、C 可碰。
+
+```jsonl
+{"v":1,"id":"g1","method":"game.create","params":{"game_id":"table-1","ruleset":"wuhan-2025-v0.4","dealer":"A","setup":{"kind":"random"}}}
+{"v":1,"id":"g1","result":{"game_id":"table-1","rev":0,"phase":"opening","actor":"A","wall_left":82}}
+{"v":1,"id":"g2","method":"game.act","params":{"game_id":"table-1","expect_rev":0,"seat":"A","action":{"type":"discard","tile":"4t"}}}
+{"v":1,"id":"g2","result":{"game_id":"table-1","rev":1,"phase":"claim","pending":{"from":"A","tile":"4t"}}}
+{"v":1,"id":"g3","method":"game.resolve","params":{"game_id":"table-1","expect_rev":1,"responses":{"D":{"type":"pass"},"B":{"type":"chi","use":["2t","3t"]},"C":{"type":"peng"}}}}
+{"v":1,"id":"g3","result":{"game_id":"table-1","rev":2,"phase":"turn","actor":"C","chosen":{"seat":"C","action":{"type":"peng"}},"rejected":{}}}
+{"v":1,"id":"g4","method":"game.act","params":{"game_id":"table-1","expect_rev":1,"seat":"C","action":{"type":"discard","tile":"7w"}}}
+{"v":1,"id":"g4","error":{"code":"STALE_REV","message":"局面已更新，请重新读取。","details":{"current_rev":2}}}
+```
+
+这里 C 碰牌后直接行牌。B 的两张条子仍在手中。`g4` 使用旧版本被拒绝，C 没有出牌。若原样重发 `g3`，应返回已缓存的裁决，不再次碰牌。
+
+## 5. 可见局面 Position
+
+`game.view` 输出与手工录入共用一种结构。**省略表示未知，空数组表示已核实为空。** 对按座位索引的对象，此规则逐个座位生效。已知某家的记录不全时，可在 `partial` 标出不完整的列表。引擎只使用已提供的事实。
+
+| 字段 | 含义 |
+| --- | --- |
+| `ruleset`、`viewer` | 必填。规则版本和视角，后者为 `public` 或座位。公开视角不能提交私有手牌 |
+| `dealer?`、`previous_jin_ding?` | 庄位、上副金顶和牌者。后者省略表示未知，显式 `null` 表示确认没有 |
+| `phase?`、`actor?` | 取设计稿第 3.2 节阶段值。离线另可用 `waiting` 表示等待一张来牌的假设局面。唯一行牌人用 `actor` |
+| `indicator?`、`pi?`、`lai?` | 亮牌前省略。录入时给出指示牌即可。另传映射时必须与推导一致 |
+| `wall_left?`、`hand_sizes?` | 剩余墙牌数、各家当前手牌张数。都只计实牌，不含指示牌、已成的牌组、单张杠及待决牌 |
+| `hand?` | 本人当前手内的实牌数组，已摸入的牌也在内。缺失时不自动填牌。部分手牌可用于计数，不能当作完整手牌拆牌 |
+| `drawn?` | 本人刚摸入的 `{tile,source}`，来源同 `draw` 事件。这张牌已含在 `hand` 中，不重复计数 |
+| `melds?` | 按座位列出的普通牌组数组。每家按原成组顺序，加杠沿用原碰的位置和来源 |
+| `singles?` | 按座位记录已杠出的红中、皮子、癞子牌码数组，重复几次就写几张。补牌与否由历史事件表达 |
+| `rivers?` | 按座位列出响应结束后无人认领的普通舍牌，保持顺序。已取走的牌只放在牌组里 |
+| `pending?` | `{from,tile}`，只在首打选择、舍牌响应、加杠响应中出现。待决牌单列，尚不计入舍牌区、手牌或原碰 |
+| `opened?` | 按座位列出是否已开口，值为布尔值。能确认已有一组开口时，即使牌组记录不全也可填 `true` |
+| `open_meld_count?` | 按座位列出已知的确切开口组数。组数未知的座位省略，不能填 0 代替未知 |
+| `partial?` | 不完整列表的路径数组，例如 `["hand","rivers.B"]`。不在列表且明确给出的数组视为该项完整 |
+
+普通牌组用 `type,tiles`。吃、碰、点杠、加杠另有 `from` 和 `take`，表示原来从谁处取得哪张牌。`take` 已含在 `tiles` 中。暗杠本人见四张牌，其他视角仅见 `{"type":"an_gang"}`。这四张占用实牌总量，但不能据此把任一具体牌面减四。手工记录缺少来源时可省略 `from,take`，依赖来源的结论相应降为未知。
+
+完整牌组记录可推导 `opened` 和 `open_meld_count`。手工录入时可省略。若同时提供，两者须满足 `opened == (open_meld_count > 0)`，且与已知牌组一致。冲突由 `validate.position` 的 `melds` 检查报告。
+
+上例 C 碰牌后的公开视角如下，假定本副翻出 `4b`。
+
+```jsonl
+{"v":1,"id":"g5","method":"game.view","params":{"game_id":"table-1","viewer":"public"}}
+{"v":1,"id":"g5","result":{"game_id":"table-1","rev":2,"position":{"ruleset":"wuhan-2025-v0.4","viewer":"public","dealer":"A","previous_jin_ding":null,"phase":"turn","actor":"C","indicator":"4b","pi":["3b","4b","5z"],"lai":"5b","wall_left":82,"hand_sizes":{"A":13,"B":13,"C":11,"D":13},"melds":{"A":[],"B":[],"C":[{"type":"peng","tiles":["4t","4t","4t"],"from":"A","take":"4t"}],"D":[]},"singles":{"A":[],"B":[],"C":[],"D":[]},"rivers":{"A":[],"B":[],"C":[],"D":[]},"opened":{"A":false,"B":false,"C":true,"D":false},"open_meld_count":{"A":0,"B":0,"C":1,"D":0}}}}
+```
+
+可以用 `50` 张手牌、`3` 张碰牌、`1` 张指示牌和 `82` 张墙牌核对总数。A 打的 `4t` 已经在 C 的碰牌组中，A 的舍牌区为空。
+
+若 C 随后摸到第四张 `4t` 并申请加杠，`rob` 阶段保留原碰，第四张放在 `pending`。加杠成功后，原位置的 `peng` 更新为 `jia_gang`，保留 `from:"A"` 和 `take:"4t"`。该组从 1 番增至 2 番，`opened.C` 和 `open_meld_count.C` 均不变。若被抢杠，原碰仍计 1 番（W10）。
+
+## 6. 公开信息校验与算牌
+
+所有 `validate.*` 和 `analysis.*` 请求均显式提供 `position`，不接受 `game_id`、种子、牌墙或对手手牌。只要视角相同，手工输入与对局投影应产生相同答案。研究者重新提供修改过的局面不会改变原对局。
+
+### 6.1 校验
+
+| 方法 | 其他参数 | 返回 |
+| --- | --- | --- |
+| `validate.position` | `checks?` | 校验静态局面。可选 `copies`、`sizes`、`mapping`、`melds`。默认全部 |
+| `validate.history` | `events,checks?` | 从给定片段开始前的 `position` 按顺序检查同视角事件。可选 `order`、`claims`、`counts`、`xia_yu`。默认全部 |
+
+响应为 `{status,checks}`。每个检查项有 `name,status`，可附 `code,path,details,missing`。任何一项出现明确矛盾为 `invalid`。没有矛盾但仍缺依据为 `unknown`。请求的项目都可证实才为 `valid`。例如 `copies` 检查已录入的牌是否超四张，仅对这些牌负责。完整片段中已知的冲突不因其他信息缺失而被忽略。
+
+下例中一张红中已作指示牌，不可能再有四张红中杠。
+
+```jsonl
+{"v":1,"id":"v1","method":"validate.position","params":{"checks":["copies"],"position":{"ruleset":"wuhan-2025-v0.4","viewer":"public","indicator":"5z","singles":{"C":["5z","5z","5z","5z"]}}}}
+{"v":1,"id":"v1","result":{"status":"invalid","checks":[{"name":"copies","status":"invalid","code":"TOO_MANY_COPIES","path":"singles.C[3]","details":{"tile":"5z","known":5,"limit":4}}]}}
+```
+
+下例是 R05 与 R12 的共同公开信息。A 的第三次开口由 B 提供，C 在有下雨义务的回合打红中不补。是否违反义务取决于当时能否打出普通饼子。
+
+```jsonl
+{"v":1,"id":"v2","method":"validate.history","params":{"checks":["xia_yu"],"position":{"ruleset":"wuhan-2025-v0.4","viewer":"public","indicator":"4b","phase":"turn","actor":"C","melds":{"A":[{"type":"peng","tiles":["1b","1b","1b"],"from":"D","take":"1b"},{"type":"peng","tiles":["2b","2b","2b"],"from":"C","take":"2b"},{"type":"peng","tiles":["9b","9b","9b"],"from":"B","take":"9b"}]}},"events":[{"rev":12,"type":"dan_gang","seat":"C","tile":"5z","replace":false}]}}
+{"v":1,"id":"v2","result":{"status":"unknown","checks":[{"name":"xia_yu","status":"unknown","code":"MISSING_HAND_AT_DISCARD","path":"events[0]","missing":["C 当时是否持有可打的普通饼子"]}]}}
+```
+
+### 6.2 统计已知与未见牌
+
+`analysis.counts` 可带 `tiles` 数组限制输出，省略则返回 34 种。每种给出 `known` 和 `unseen = 4 - known`，按当前视角去重。已见第五张等确定矛盾会使分析返回 `POSITION_CONFLICT`。未知处保持未知。
+
+```jsonl
+{"v":1,"id":"a1","method":"analysis.counts","params":{"position":{"ruleset":"wuhan-2025-v0.4","viewer":"A","indicator":"4b","hand":["5b","4t"],"partial":["hand"],"melds":{"C":[{"type":"peng","tiles":["4t","4t","4t"],"from":"B","take":"4t"}]},"singles":{"D":["4b","5z"]}},"tiles":["4b","5b","4t","5z"]}}
+{"v":1,"id":"a1","result":{"counts":{"4b":{"known":2,"unseen":2},"5b":{"known":1,"unseen":3},"4t":{"known":4,"unseen":0},"5z":{"known":1,"unseen":3}}}}
+```
+
+这里 `4t` 四张已经全部定位。`4b` 有两张未见，上述信息不能证明牌墙里还有两张。
+
+### 6.3 分来源听牌
+
+`analysis.waits` 对**尚未加入来牌**的完整本人手牌计算。需要本人牌组和指示牌。可选 `tiles` 限制候选牌，可选 `sources` 限制来源。默认枚举普通自摸和三家分别点炮。来源用 `{type}`，点炮和抢杠加 `from`。海底、杠上花和抢杠只在明确要求时按对应假设分析，不推断事件已经发生。
+
+结果中的 `waits` 每项有 `tile,unseen,shape,by_source`。默认列出能成型的牌，指定 `tiles` 时也列出不成型的指定牌。形状成立但未见数为零时保留该项并标明不可再取得。来牌已在 `pending` 时用下一节的 `analysis.hu`。
+
+- `shape` 仅判断组合或特殊牌型是否成型。每项 `by_source` 分别判断开口、皮癞、将牌、番种及起和门槛。来源可能改变番种。
+- `can_hu` 为 `true`、`false` 或 `null`，分别表示具备资格、确定不具备、信息不足。它不预测别人会不会打、是否有人截和。已知条件已足以决定结果时可以先给结论。
+- `fan_by_seat` 按对方座位给出总番，某笔未知填 `null`。风一色直接金顶时给 `jin_ding:true`，不以虚构的番数表示金顶。失败的已知条件放在 `reasons`，未知条件用 `missing` 标明。
+
+**可直接录入的 T03–T05 对照组**。未提供其他三家的手牌、未认领舍牌和牌墙。请求只问 `4t`，不意味着只有这一张听牌。
+
+```jsonl
+{"v":1,"id":"a2","method":"analysis.waits","params":{"tiles":["4t"],"position":{"ruleset":"wuhan-2025-v0.4","viewer":"A","dealer":"B","phase":"waiting","indicator":"5b","hand":["4w","5w","6w","8w","8w","2t","3t","7t","8t","9t"],"melds":{"A":[{"type":"chi","tiles":["1w","2w","3w"],"from":"D","take":"1w"}],"B":[{"type":"peng","tiles":["1z","1z","1z"],"from":"A","take":"1z"}],"C":[{"type":"peng","tiles":["2z","2z","2z"],"from":"B","take":"2z"}],"D":[{"type":"peng","tiles":["3z","3z","3z"],"from":"C","take":"3z"}]},"singles":{"A":["5z","5z"],"B":[],"C":["5z"],"D":[]}}}}
+{"v":1,"id":"a2","result":{"waits":[{"tile":"4t","unseen":4,"shape":true,"by_source":[{"source":{"type":"zi_mo"},"can_hu":true,"fan_by_seat":{"B":7,"C":7,"D":6}},{"source":{"type":"dian_pao","from":"B"},"can_hu":false,"fan_by_seat":{"B":7,"C":6,"D":5},"reasons":[{"code":"INSUFFICIENT_FAN","seat":"D","fan":5,"required":6}]},{"source":{"type":"dian_pao","from":"C"},"can_hu":false,"fan_by_seat":{"B":6,"C":7,"D":5},"reasons":[{"code":"INSUFFICIENT_FAN","seat":"D","fan":5,"required":6}]},{"source":{"type":"dian_pao","from":"D"},"can_hu":true,"fan_by_seat":{"B":6,"C":6,"D":6}}]}]}}
+```
+
+可将输入中的 `singles.D` 从 `[]` 改为省略。这样 D 是否另有单张杠未知，B 点炮时就不能断言 A 一定少一番。此时该来源返回 `can_hu:null`、`fan_by_seat:{"B":7,"C":6,"D":null}`，并指出缺失 `singles.D`。不能把省略和空列表混用。
+
+### 6.4 单张判和与舍牌比较
+
+| 方法 | 请求补充字段 | 计算范围 |
+| --- | --- | --- |
+| `analysis.hu` | `tile,source`，可选 `events` 为截至局面的可见历史，另返回 `history_check` 校验结果 | 假设来牌时填来牌前的手牌。若实际来牌已在 `pending` 或 `drawn`，直接使用该张，不再添加。返回判定和已知分值。无法证明的下雨责任或全求人豁免保留为未知 |
+| `analysis.discards` | 可选 `actions` 限定候选动作 | 本人摸打阶段，`hand` 包含刚摸入的牌。默认比较所有普通出牌和单张杠不补。返回 `options` 数组，每项为 `{action,waits}`，含义同上 |
+
+比较舍牌时，把打出的牌移到相应公开区域，未见数不因从手中移出而增加。按无人认领、下一次来牌前各家明牌暂不变化来比较。单张杠补牌、普通杠等动作需要新信息，不能当成确定的单步舍牌。缺少必要条件时，整体分析给出 `missing`，不把未知局面返回成空听牌列表。
+
+`analysis.hu` 的 `opened` 和 `open_meld_count` 只描述被分析者，分别返回布尔值和整数。计番明细中 `kind:"open_meld"` 表示开口番。点杠由开口 1 番和 `dian_gang` 1 番组成，碰后加杠由原碰的开口 1 番和 `jia_gang` 1 番组成，暗杠只计 `an_gang` 2 番。
+
+以下按 B12 检查一次杠上花。把已杠的 `3b` 放在 `singles`，待补的 `4t` 放在 `tile`，本人手牌内不再重复写它。A 自身已满 7 番，三家确切番数和最终支付仍需补充资料。
+
+```jsonl
+{"v":1,"id":"a3","method":"analysis.hu","params":{"position":{"ruleset":"wuhan-2025-v0.4","viewer":"A","phase":"waiting","indicator":"4b","hand":["4w","5w","6w","8w","8w","2t","3t","7t","8t","9t"],"melds":{"A":[{"type":"chi","tiles":["1w","2w","3w"],"from":"D","take":"1w"}]},"singles":{"A":["3b"]}},"tile":"4t","source":{"type":"gang_shang_hua"}}}
+{"v":1,"id":"a3","result":{"source":{"type":"gang_shang_hua"},"can_hu":true,"size":"da_hu","hard":true,"patterns":["gang_shang_hua"],"opened":true,"open_meld_count":1,"self_fan":7,"items":[{"kind":"gang_shang_hua","fan":3},{"kind":"zi_mo","fan":1},{"kind":"hard","fan":1},{"kind":"open_meld","fan":1},{"kind":"pi","fan":1}],"fan_by_seat":{"B":null,"C":null,"D":null},"settlement":null,"missing":["melds.B","melds.C","melds.D","singles.B","singles.C","singles.D","previous_jin_ding"]}}
+```
+
+## 7. 结算与精确计分
+
+所有分值统一用 `{num,den}` 表示约分后的有理数，分母为正，零写作 `{"num":0,"den":1}`。番数、倍数和牌张数仍为整数。
+
+| 对象 | 字段 |
+| --- | --- |
+| `outcome` | `kind` 为 `hu` 或 `huang_zhuang`。`winner` 和 `source` 在荒庄时为 `null`。`entries` 为按时间排列的结算，`delta` 为本副合计，`next_dealer` 和 `previous_jin_ding` 供下副使用 |
+| `entry` | `kind` 为 `hu`、`qi_pi` 或 `shi_gang`，含收分者 `seat`、`jin_ding`、逐家 `lines`、责任列表 `liability`、四家实收付 `delta` |
+| `lines` 中每一笔 | `seat,fan,items,base,multiplier,amount`。分列番数与明细、基本分、最终适用的倍数和承包分摊前应付额。直接金顶无对应数值时 `fan:null` |
+| `liability` 中每一项 | `seat,kind,reason`，分别为责任者、承包或陪包、触发原因。同一责任者即使有多个原因也只参与分摊一次 |
+| `delta` | A、B、C、D 四个座位到分值的映射，收入为正、支出为负，精确相加为零 |
+
+R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段为下列对象。这里仅展示字段值。
+
+```json
+{
+  "A": {"num": 160, "den": 1},
+  "B": {"num": -160, "den": 3},
+  "C": {"num": -160, "den": 3},
+  "D": {"num": -160, "den": 3}
+}
+```
+
+## 8. 牌谱、分支与内置用例
+
+### 8.1 牌谱
+
+- `replay.export` 传 `game_id,viewer`。普通视角返回 `{record}`，其中仅有 `replay_version,ruleset,viewer,events`。允许全量导出时可用 `viewer:"full"`。只有完整记录可以还原或分支。
+- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。`initial` 保存 `dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，移除原 `game_id,expect_rev`。查询、错误请求不入谱。
+- `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在首打前。原记录不变，加载失败不留下半副牌。
+- 公开或座位记录可以交给 `validate.history`。读到历史中的私有缺口时保留未知。向线上玩家输出研究结果时，必须从**当时**的视角重新求值。
+
+### 8.2 用例
+
+`case.list` 接收可选 `prefix`，返回 `cases`，每项含 `id,title,coverage`。编号沿用 v0.4。`case.run` 接收 `ids` 或单个内联 `case`，二选一。每条返回 `id,status,actual,diff`，状态为 `passed`、`failed`、`uncovered`。内联用例指定 `method,params,expect`，只允许无副作用的校验、分析或映射方法。断言按字段子集比较，对数组要求顺序和长度一致。失败的 `diff` 项给出 `path,expected,actual`。
+
+下例只断言翻红中产生的皮子和癞子。内置目录包含 225 个用例编号，其中 128 个已有可执行断言。`case.list` 的 `coverage` 用 `executable` 和 `uncovered` 区分。
+
+```jsonl
+{"v":1,"id":"c1","method":"case.run","params":{"case":{"id":"P34-mapping","method":"rules.tiles","params":{"indicator":"5z"},"expect":{"pi":["3z","4z","5z"],"lai":"6z"}}}}
+{"v":1,"id":"c1","result":{"cases":[{"id":"P34-mapping","status":"passed","actual":{"indicator":"5z","pi":["3z","4z","5z"],"lai":"6z"},"diff":[]}]}}
+```
+
+## 9. 错误与业务结果
+
+`error` 含稳定的机器码 `code`、中文说明 `message`，可选 `details` 提供字段路径或当前版本。客户端根据码处理，不依赖中文文案。
+
+| 错误码 | 处理建议 |
+| --- | --- |
+| `INVALID_JSON`、`UNSUPPORTED_VERSION`、`UNKNOWN_METHOD`、`INVALID_PARAMS` | 检查报文、版本、方法、字段、牌码或张数 |
+| `ID_CONFLICT`、`STALE_REV` | 重新读局面，使用新请求编号和当前版本 |
+| `GAME_NOT_FOUND`、`GAME_EXISTS`、`FORBIDDEN` | 核对进程、对局及权限，不泄露其他座位信息 |
+| `WRONG_PHASE`、`NOT_YOUR_TURN`、`ILLEGAL_ACTION` | 保持原状态，在本人视角重新取合法动作 |
+| `POSITION_CONFLICT` | 研究输入自相矛盾，先用校验接口定位 |
+| `INCOMPATIBLE_REPLAY`、`REPLAY_MISMATCH` | 检查版本及第一个无法重放的步骤 |
+
+“不能和”“信息不足”“检查发现第五张牌”“用例断言失败”均是成功执行请求后得到的业务结果。`error` 用于无法完成该请求的情况。任何 `error` 都不能部分改变对局。

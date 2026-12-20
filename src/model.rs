@@ -1,0 +1,227 @@
+use crate::tiles::{Mapping, Tile};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Seat {
+    A,
+    B,
+    C,
+    D,
+}
+pub const SEATS: [Seat; 4] = [Seat::A, Seat::B, Seat::C, Seat::D];
+impl Seat {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    pub fn next(self) -> Self {
+        SEATS[(self.index() + 1) % 4]
+    }
+    pub fn others(self) -> [Self; 3] {
+        [self.next(), self.next().next(), self.next().next().next()]
+    }
+    pub fn name(self) -> &'static str {
+        ["A", "B", "C", "D"][self.index()]
+    }
+}
+pub type Seats<T> = BTreeMap<Seat, T>;
+pub fn per_seat<T>(f: impl Fn(Seat) -> T) -> Seats<T> {
+    SEATS.map(|s| (s, f(s))).into()
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Chi,
+    Peng,
+    DianGang,
+    JiaGang,
+    AnGang,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Meld {
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<Tile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Seat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub take: Option<Tile>,
+}
+impl Meld {
+    pub fn open(&self) -> bool {
+        self.kind != Kind::AnGang
+    }
+    pub fn len_real(&self) -> usize {
+        if matches!(self.kind, Kind::Chi | Kind::Peng) {
+            3
+        } else {
+            4
+        }
+    }
+    pub fn visible(&self, own: bool) -> Self {
+        let mut m = self.clone();
+        if !own && !m.open() {
+            m.tiles.clear()
+        }
+        m
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    ZiMo,
+    DianPao,
+    QiangGang,
+    GangShangHua,
+    HaiDi,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    #[serde(rename = "type")]
+    pub kind: Origin,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Seat>,
+}
+impl Source {
+    pub fn valid(self, seat: Seat) -> bool {
+        self.from != Some(seat)
+            && self.from.is_some() == matches!(self.kind, Origin::DianPao | Origin::QiangGang)
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Opening,
+    OpeningChoice,
+    Turn,
+    Claim,
+    Rob,
+    HaiDi,
+    Ended,
+    Waiting,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pending {
+    pub from: Seat,
+    pub tile: Tile,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawKind {
+    Normal,
+    Replacement,
+    HaiDi,
+}
+impl DrawKind {
+    pub fn origin(self) -> Origin {
+        match self {
+            Self::Normal => Origin::ZiMo,
+            Self::Replacement => Origin::GangShangHua,
+            Self::HaiDi => Origin::HaiDi,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawn {
+    pub tile: Tile,
+    pub source: DrawKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Discard { tile: Tile },
+    DanGang { tile: Tile, replace: bool },
+    AnGang { tile: Tile },
+    JiaGang { tile: Tile },
+    Chi { r#use: [Tile; 2] },
+    Peng,
+    DianGang,
+    Hu,
+    Pass,
+}
+
+// 缺席位与显式 [] 分开存储。全知手牌和牌墙不属于 Position。
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Position {
+    pub ruleset: String,
+    pub viewer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dealer: Option<Seat>,
+    #[serde(
+        default,
+        deserialize_with = "previous",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub previous_jin_ding: Option<Option<Seat>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<Phase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Seat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indicator: Option<Tile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pi: Option<Vec<Tile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lai: Option<Tile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_left: Option<usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hand_sizes: Seats<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hand: Option<Vec<Tile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Drawn>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub melds: Seats<Vec<Meld>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub singles: Seats<Vec<Tile>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rivers: Seats<Vec<Tile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opened: Seats<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub open_meld_count: Seats<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial: Vec<String>,
+}
+fn previous<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<Seat>>, D::Error> {
+    Option::<Seat>::deserialize(d).map(Some)
+}
+impl Position {
+    pub fn seat(&self) -> Option<Seat> {
+        SEATS.into_iter().find(|s| s.name() == self.viewer)
+    }
+    pub fn mapping(&self) -> Option<Mapping> {
+        self.indicator.map(Mapping::new)
+    }
+    pub fn groups(&self, s: Seat) -> &[Meld] {
+        self.melds.get(&s).map_or(&[], Vec::as_slice)
+    }
+    pub fn single(&self, s: Seat) -> &[Tile] {
+        self.singles.get(&s).map_or(&[], Vec::as_slice)
+    }
+    pub fn complete(&self, k: &str, s: Seat) -> bool {
+        let exists = match k {
+            "melds" => self.melds.contains_key(&s),
+            "singles" => self.singles.contains_key(&s),
+            "rivers" => self.rivers.contains_key(&s),
+            _ => false,
+        };
+        exists && !self.partial.contains(&format!("{k}.{s:?}"))
+    }
+    pub fn openings(&self, s: Seat) -> usize {
+        self.groups(s).iter().filter(|m| m.open()).count()
+    }
+}

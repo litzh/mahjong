@@ -1,0 +1,6 @@
+{"v":1,"id":"s1","method":"game.create","params":{"game_id":"experiment-42","ruleset":"wuhan-2025-v0.4","dealer":"A","setup":{"kind":"seeded","seed":"42","shuffle":"chacha20-fy-v1"}}}
+{"v":1,"id":"s2","method":"game.view","params":{"game_id":"experiment-42","viewer":"A"}}
+{"v":1,"id":"s3","method":"game.act","params":{"game_id":"experiment-42","expect_rev":0,"seat":"A","action":{"type":"discard","tile":"4w"}}}
+{"v":1,"id":"s4","method":"game.resolve","params":{"game_id":"experiment-42","expect_rev":1,"responses":{"B":{"type":"pass"},"C":{"type":"pass"},"D":{"type":"pass"}}}}
+{"v":1,"id":"s5","method":"game.events","params":{"game_id":"experiment-42","viewer":"public","after_rev":-1}}
+{"v":1,"id":"s6","method":"game.view","params":{"game_id":"experiment-42","viewer":"B"}}
