@@ -7,6 +7,7 @@ mod protocol;
 pub mod rules;
 pub use rules::Rules;
 mod score;
+mod shanten;
 mod shape;
 #[cfg(feature = "web")]
 pub mod table;

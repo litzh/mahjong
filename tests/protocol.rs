@@ -95,7 +95,7 @@ fn respond(g: &mut Engine, r: usize, from: &str, who: &str, a: Value) -> Value {
 #[test]
 fn protocol_examples_are_executable() {
     let examples = samples();
-    assert_eq!(examples.len(), 18);
+    assert_eq!(examples.len(), 19);
     let mut study = Engine::study();
     let mut table = Engine::play();
     for (mut q, expected) in examples {
@@ -176,10 +176,15 @@ fn built_in_cases() {
     assert!(added.keys().all(|id| !initial.contains_key(id)));
     initial.extend(added);
     assert_eq!(initial.values().sum::<usize>(), 323);
+    let shanten = counts(include_str!("../cases/shanten.jsonl"));
+    assert_eq!(shanten.len(), 96);
+    assert_eq!(shanten.values().sum::<usize>(), 140);
+    assert!(shanten.keys().all(|id| !initial.contains_key(id)));
+    initial.extend(shanten);
     let mut e = Engine::study();
     let catalog = call(&mut e, "list", "case.list", json!({}));
     let list = catalog["cases"].as_array().unwrap();
-    assert_eq!(list.len(), 230);
+    assert_eq!(list.len(), 326);
     let ids: Vec<_> = list.iter().map(|r| &r["id"]).collect();
     let report = call(&mut e, "run", "case.run", json!({"ids":ids}));
     let results = report["cases"].as_array().unwrap();

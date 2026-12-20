@@ -25,7 +25,7 @@
 | `game.act`、`game.resolve` | 单人行动、一次裁决三家响应 | 两种模式，仅上层写入 |
 | `game.random_action` | 为指定座位抽取一个合法动作，供补位和测试 | 两种模式，只读该座位的动作列表 |
 | `validate.position`、`validate.history` | 校验局面或事件 | 两种模式，只读请求内的数据 |
-| `analysis.counts`、`analysis.waits`、`analysis.discards`、`analysis.hu` | 算牌、分来源听牌、舍牌比较、判和解释 | 两种模式，只读请求内的数据 |
+| `analysis.counts`、`analysis.waits`、`analysis.discards`、`analysis.hu`、`analysis.shanten` | 算牌、分来源听牌、舍牌比较、判和解释、向听数与进张 | 两种模式，只读请求内的数据 |
 | `replay.export` | 导出指定视角的记录 | 完整记录只允许运行在研究模式或已终局的可信上层取得 |
 | `replay.load`、`case.list`、`case.run` | 还原、分支和回归测试 | 仅研究模式 |
 
@@ -300,7 +300,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 `analysis.hu` 的 `opened` 和 `open_meld_count` 只描述被分析者，分别返回布尔值和整数。计番明细中 `kind:"open_meld"` 表示开口番。点杠由开口 1 番和 `dian_gang` 1 番组成，碰后加杠由原碰的开口 1 番和 `jia_gang` 1 番组成，暗杠只计 `an_gang` 2 番。
 
-三个判和分析入口共用以下限制。听牌分析仍可返回 `shape:true`，每个来源单独判断 `can_hu`。过水状态取自本人局面，不能从公开事件推断。
+分来源判和共用以下限制。听牌分析仍可返回 `shape:true`，每个来源单独判断 `can_hu`。过水状态取自本人局面，不能从公开事件推断。
 
 | `reasons[].code` | 普通点炮不能和的原因 |
 | --- | --- |
@@ -314,6 +314,35 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 {"v":1,"id":"a3","method":"analysis.hu","params":{"position":{"ruleset":"wuhan-2025-v0.4","viewer":"A","phase":"waiting","indicator":"4b","hand":["4w","5w","6w","8w","8w","2t","3t","7t","8t","9t"],"melds":{"A":[{"type":"chi","tiles":["1w","2w","3w"],"from":"D","take":"1w"}]},"singles":{"A":["3b"]}},"tile":"4t","source":{"type":"gang_shang_hua"}}}
 {"v":1,"id":"a3","result":{"source":{"type":"gang_shang_hua"},"can_hu":true,"size":"da_hu","hard":true,"patterns":["gang_shang_hua"],"opened":true,"open_meld_count":1,"self_fan":7,"items":[{"kind":"gang_shang_hua","fan":3},{"kind":"zi_mo","fan":1},{"kind":"hard","fan":1},{"kind":"open_meld","fan":1},{"kind":"pi","fan":1}],"fan_by_seat":{"B":null,"C":null,"D":null},"settlement":null,"missing":["melds.B","melds.C","melds.D","singles.B","singles.C","singles.D","previous_jin_ding"]}}
 ```
+
+<a id="shanten"></a>
+### 6.5 向听数与进张
+
+`analysis.shanten` 接收本人视角的 `position`，可选 `sources` 和 `distance_only`。两个模式都可调用。向听数只衡量[合法牌型所缺的实牌](AI设计.md#shanten)。−1 表示已经成型，0 表示还差一张，1 表示还差两张。未开口、过水、见字和、差番以及外面已经没有未见张，均不改变牌型距离。
+
+| 字段 | 计算范围 |
+| --- | --- |
+| `shanten` | 普通小和（最多一癞，含按本身使用）和四种大和牌型的最小值 |
+| `special_shanten` | 另假设杠上花、抢杠或海底，允许多癞。没有免将牌型时仍须 258 将 |
+| `routes` | `normal`、`special_258`、`peng_peng_hu`、`qing_yi_se`（分 `w/b/t`）、`jiang_yi_se`、`feng_yi_se`。不可达路线为 `null` |
+| `improvements`、`special_improvements` | 对应两种向听数的理论进张，各自按牌面去重。每项含 `tile,unseen,shanten`，其中 `shanten` 是来牌后的该口径数值 |
+| `unseen_total`、`special_unseen_total` | 两份进张列表分别合计未见张数。两者可能含同一张牌，不可相加 |
+| `options` | 摸打阶段每种结束本轮的舍牌和不补的单张杠各一项。含 `action` 及舍牌后的两套向听数、路线、进张和未见总数 |
+
+**13 个组合位置**直接给出两份进张列表。进张后若仍需舍牌，`discards` 列出能保持进张后最小向听数的所有舍牌动作。若已经成型，`by_source` 给出对应来源的判和摘要，与 `analysis.waits` 共用计番及限制。默认只查普通自摸和三家点炮。与第 6.3 节相同，传入 `sources` 时只检查指定来源。普通来源的摘要在 `improvements`，特殊来源的摘要在 `special_improvements`。某一类没有指定来源时省略该类的 `by_source`，仍计算其结构进张。已在 `pending` 的实牌按已见处理，当前这次响应能否和牌用 `analysis.hu` 单查。
+
+**14 个组合位置**先给当前值，再按 `options` 比较。手里的红中、皮子占位置，不计作一次有利补牌。打特殊牌不补会把该张移入本人的 `singles`，不会增加未见数。此处只比较确定的舍牌，不预测补牌或他人响应，不提供海底舍牌。两个时点传 `distance_only:true` 都可跳过进张、舍牌和分来源判和，只取距离和路线。
+
+**实牌与缺失信息**。目标不得要求本人的固定组、已杠单张和指示牌之外无法提供的第五张实牌。他家明牌、牌河与待决牌仅扣未见量，未见量为零的理论进张仍保留。本人手牌、固定组或指示牌不全时，两项向听数为 `null` 并列出 `missing`。本人单张杠记录不全时标出 `singles.<座位>`，按已知实牌容量给出估计，补全后可能变化。其他信息不足时，分来源判和按第 6.3 节保留未知。
+
+下例对应 [XT33](../cases/向听数用例.md#lai)。两张 5 筒都是癞子，普通来牌还差两张。若是杠上花等特殊来源，4 条即可成型。
+
+```jsonl
+{"v":1,"id":"a4","method":"analysis.shanten","params":{"position":{"ruleset":"wuhan-2025-v0.4","viewer":"A","indicator":"4b","hand":["4w","5w","6w","7t","8t","9t","2t","3t","5b","5b"],"melds":{"A":[{"type":"chi","tiles":["1w","2w","3w"],"take":"1w","from":"D"}]},"singles":{"A":[]}},"distance_only":true}}
+{"v":1,"id":"a4","result":{"shanten":1,"special_shanten":0,"routes":{"normal":1,"special_258":0,"peng_peng_hu":null,"qing_yi_se":{"w":5,"b":null,"t":null},"jiang_yi_se":null,"feng_yi_se":null}}}
+```
+
+[研究示例](../examples/study.jsonl) 的 `a5` 给出完整进张。两种向听数均为 1，普通进张为 `2w、2b、5b、5t、8t`，未见上界 18 张。其中摸 `2w` 应打 `8t` 才能进听，摸 `2b` 时打 `2w` 或 `8t` 均可。
 
 ## 7. 结算与精确计分
 
@@ -352,9 +381,9 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 
 ### 8.2 用例
 
-`case.list` 接收可选 `prefix`，返回 `cases`，每项含 `id,title,coverage`。编号沿用 v0.4。`case.run` 接收 `ids` 或单个内联 `case`，二选一。每条返回 `id,status,actual,diff`，状态为 `passed`、`failed`、`uncovered`。内联用例指定 `method,params,expect`，只允许无副作用的校验、分析或映射方法。断言按字段子集比较，对数组要求顺序和长度一致。失败的 `diff` 项给出 `path,expected,actual`。
+`case.list` 接收可选 `prefix`，返回 `cases`，每项含 `id,title,coverage`。规则编号沿用 v0.4，前缀 `X` 可筛选[向听数用例](../cases/向听数用例.md)。`case.run` 接收 `ids` 或单个内联 `case`，二选一。每条返回 `id,status,actual,diff`，状态为 `passed`、`failed`、`uncovered`。内联用例指定 `method,params,expect`，只允许无副作用的校验、分析或映射方法。断言按字段子集比较，对数组要求顺序和长度一致。失败的 `diff` 项给出 `path,expected,actual`。
 
-内置目录中 230 个编号的 `coverage` 均为 `executable`，保留 `uncovered` 供将来尚未接入的编号使用。同一编号有多个子例时，`actual` 按数据文件顺序返回数组，差异路径从 `$[0]` 开始。任一子例失败，整个编号返回 `failed`。单个子例直接返回结果对象。
+内置目录中 326 个编号（230 个规则用例、96 个向听数与策略对照）的 `coverage` 均为 `executable`，保留 `uncovered` 供将来尚未接入的编号使用。同一编号有多个子例时，`actual` 按数据文件顺序返回数组，差异路径从 `$[0]` 开始。任一子例失败，整个编号返回 `failed`。单个子例直接返回结果对象。
 
 内置的 `fixture.round` 和 `fixture.group` 仅供编译进引擎的子例使用。前者返回独立牌局的初始观测值 `start` 和按步骤编号的 `trace`，后者返回局部代牌是否成立及所有可行解释。二者均不能由内联请求调用。下例只断言翻红中产生的皮子和癞子。
 

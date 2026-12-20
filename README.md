@@ -56,7 +56,8 @@ cargo build --locked --release
 ```
 
 - [对战示例](examples/play.jsonl) 用种子 `"42"` 开局。第 0 步已公开指示牌 `7z`，A 首打 `4w`，三家过，B 摸到 `3z`。对比最后两行响应，公开事件隐藏新摸到的牌，B 的视角显示它。
-- [研究示例](examples/study.jsonl) 无需开局。依次演示皮癞映射、下雨信息不足、统计未见牌、分来源听牌、杠上花判和、内置用例。请求 `a2` 中 A 听 `4t`，B 点炮时对 D 只有 5 番，D 点炮时三家都达到 6 番。
+- [研究示例](examples/study.jsonl) 无需开局。依次演示皮癞映射、下雨信息不足、统计未见牌、分来源听牌、杠上花判和、向听数与进张、内置用例。请求 `a2` 中 A 听 `4t`，B 点炮时对 D 只有 5 番，D 点炮时三家都达到 6 番。
+- [`analysis.shanten`](docs/JSON-Lines-协议.md#shanten) 在 `play` 和 `study` 模式均可用。`a4` 只查距离，双癞时普通一向听，特殊来源零向听。`a5` 展开进张，保留两张孤将有 18 张未见进张。传入 14 张组合位置的手牌还可比较各舍牌后的结果。
 
 交互调用可直接运行 `cargo run --quiet --locked -- study`，每次输入一行 JSON，按回车读取响应。例如下面两行分别查询翻红中的映射、运行五个已收录的用例。
 
@@ -83,7 +84,7 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-`case.list` 收录的 **230 个编号均可执行**，共 323 个子例。[首批数据](cases/regression.jsonl) 覆盖 128 个编号，[新增数据](cases/scenarios.jsonl) 覆盖另 102 个编号。同一编号下的所有子例都通过才算通过。见[核对记录与已确认裁定](cases/规则核对.md)。
+`case.list` 收录的 **326 个编号均可执行**，共 463 个子例。规则部分 230 个编号、323 个子例，分为[首批数据](cases/regression.jsonl)和[场景数据](cases/scenarios.jsonl)。[向听数与策略对照](cases/shanten.jsonl)包含 96 个编号、140 个子例。同一编号下的所有子例都通过才算通过。见[核对记录与已确认裁定](cases/规则核对.md)。
 
 | 已接入的编号 | 检查内容 |
 | --- | --- |
@@ -96,11 +97,12 @@ cargo clippy --locked --all-targets -- -D warnings
 | W01–W19 | 秘密响应、截和、抢杠、过水与见字和 |
 | R01–R22 | 下雨、承包、陪包、全将豁免和精确分摊 |
 | E01–E09 | 海底、荒庄、轮庄与下一副开局 |
+| XT01–80、XV01–08、XP01–08 | 两种向听数、各牌型路线、进张、实牌上限、输入与递推检查、留将开口和投皮对照 |
 
 在 `study` 模式按编号复查，或运行 `cargo test --locked --test protocol built_in_cases` 检查整个目录。
 
 ```jsonl
-{"v":1,"id":"review","method":"case.run","params":{"ids":["K22","W04","M16","E02"]}}
+{"v":1,"id":"review","method":"case.run","params":{"ids":["K22","W04","M16","E02","XT36","XT71","XV08","XP05"]}}
 ```
 
 每行数据含 `id/method/params/expect`。局部题可指定对手暗杠组数补足番数。需要真实行牌的题在独立牌局里执行。内置数据随程序编译，临时研究也可以直接调用 `case.run` 传入只读内联用例。

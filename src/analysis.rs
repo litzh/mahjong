@@ -7,6 +7,7 @@ use crate::{
     *,
 };
 use serde_json::json;
+mod progress;
 
 fn selected(v: &Value) -> Result<Vec<Tile>> {
     let Some(x) = v.get("tiles") else {
@@ -39,6 +40,34 @@ fn sources(v: &Value, w: Seat) -> Result<Vec<Source>> {
     }));
     Ok(list)
 }
+fn by_source(
+    p: &Position,
+    s: Seat,
+    tile: Tile,
+    left: u8,
+    shapes: &shape::Shapes,
+    srcs: &[Source],
+) -> Vec<Value> {
+    srcs.iter()
+        .map(|&src| {
+            if left == 0 {
+                score::Judgment::rejected(src, "NO_UNSEEN_COPIES").summary
+            } else {
+                judge(
+                    p,
+                    s,
+                    tile,
+                    src,
+                    shapes,
+                    p.guo_shui.as_ref().and_then(|state| state.at(tile)),
+                    None,
+                )
+                .summary
+            }
+        })
+        .collect()
+}
+
 fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<Value>> {
     let mut list = vec![];
     let srcs = sources(args, s)?;
@@ -53,29 +82,49 @@ fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<V
             continue;
         }
         let left = 4 - counts[tile.index()];
-        let by_source: Vec<_> = srcs
-            .iter()
-            .map(|&src| {
-                if left == 0 {
-                    score::Judgment::rejected(src, "NO_UNSEEN_COPIES").summary
-                } else {
-                    judge(
-                        p,
-                        s,
-                        tile,
-                        src,
-                        &shapes,
-                        p.guo_shui.as_ref().and_then(|state| state.at(tile)),
-                        None,
-                    )
-                    .summary
-                }
-            })
-            .collect();
+        let by_source = by_source(p, s, tile, left, &shapes, &srcs);
         list.push(json!({"tile":tile,"unseen":left,"shape":shapes.formed,"by_source":by_source}))
     }
     Ok(list)
 }
+
+fn discard_action(mapping: tiles::Mapping, tile: Tile) -> Action {
+    if mapping.special(tile) {
+        Action::DanGang {
+            tile,
+            replace: false,
+        }
+    } else {
+        Action::Discard { tile }
+    }
+}
+
+fn after_discard(p: &Position, s: Seat, act: &Action) -> Position {
+    let mut after = p.clone();
+    after.drawn = None;
+    // 能在本人的摸打阶段舍牌，先前的过水必已解除。
+    after.guo_shui = None;
+    let tile = match *act {
+        Action::Discard { tile } => {
+            after.rivers.entry(s).or_default().push(tile);
+            tile
+        }
+        Action::DanGang { tile, .. } => {
+            // 新增一条已知单张杠，不能把未知的历史当作此前没有单张杠。
+            let path = format!("singles.{s:?}");
+            if !p.singles.contains_key(&s) && !after.partial.contains(&path) {
+                after.partial.push(path);
+            }
+            after.singles.entry(s).or_default().push(tile);
+            tile
+        }
+        _ => unreachable!(),
+    };
+    let h = after.hand.as_mut().unwrap();
+    h.remove(h.iter().position(|&t| t == tile).unwrap());
+    after
+}
+
 pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
     match method {
         "rules.defaults" => {
@@ -91,12 +140,13 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
             return validation::validate(args, method == "validate.history");
         }
         "analysis.counts" => fields(args, &["position", "tiles"])?,
+        "analysis.shanten" => fields(args, &["position", "sources", "distance_only"])?,
         "analysis.waits" => fields(args, &["position", "tiles", "sources"])?,
         "analysis.discards" => fields(args, &["position", "actions"])?,
         "analysis.hu" => fields(args, &["position", "tile", "source", "events"])?,
         _ => return Err(error("UNKNOWN_METHOD", "未知分析方法")),
     }
-    let mut p = read_position(&args["position"])?;
+    let p = read_position(&args["position"])?;
     let n = consistent(&p)?;
     if method == "analysis.counts" {
         let mut output = json!({});
@@ -131,10 +181,17 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
         if method == "analysis.hu" {
             x["can_hu"] = Value::Null
         }
+        if method == "analysis.shanten" {
+            x["shanten"] = Value::Null;
+            x["special_shanten"] = Value::Null;
+        }
         return Ok(x);
     }
     let mapping = p.mapping().unwrap();
     let total = p.hand.as_ref().unwrap().len() + p.groups(s).len() * 3;
+    if method == "analysis.shanten" {
+        return progress::run(&p, s, &n, args, total);
+    }
     if let Some((tile, src)) = incoming {
         if let Some(pending) = p.pending {
             if tile != pending.tile
@@ -204,16 +261,7 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
     hand.dedup();
     let candidates: Vec<_> = hand
         .into_iter()
-        .map(|tile| {
-            if mapping.special(tile) {
-                Action::DanGang {
-                    tile,
-                    replace: false,
-                }
-            } else {
-                Action::Discard { tile }
-            }
-        })
+        .map(|tile| discard_action(mapping, tile))
         .collect();
     let actions = if let Some(xs) = args.get("actions") {
         parse::<Vec<Action>>(xs)?
@@ -221,27 +269,11 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
         candidates.clone()
     };
     let mut options = vec![];
-    p.drawn = None;
-    // 能在本人的摸打阶段舍牌，先前的过水必已解除。
-    p.guo_shui = None;
     for act in actions {
         if !candidates.contains(&act) {
             return Err(invalid("无效的舍牌候选动作"));
         }
-        let mut after = p.clone();
-        let tile = match act {
-            Action::Discard { tile } => {
-                after.rivers.entry(s).or_default().push(tile);
-                tile
-            }
-            Action::DanGang { tile, .. } => {
-                after.singles.entry(s).or_default().push(tile);
-                tile
-            }
-            _ => unreachable!(),
-        };
-        let h = after.hand.as_mut().unwrap();
-        h.remove(h.iter().position(|&t| t == tile).unwrap());
+        let after = after_discard(&p, s, &act);
         // 只移动实牌，不从已见牌中扣除舍牌。
         options.push(json!({"action":act,"waits":waits(&after,s,&n,args)?}))
     }

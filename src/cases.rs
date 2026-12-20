@@ -1,5 +1,6 @@
 use crate::*;
 use std::{collections::BTreeMap, sync::OnceLock};
+mod shanten_checks;
 
 #[derive(Default)]
 struct Case {
@@ -27,10 +28,34 @@ fn catalog() -> &'static BTreeMap<String, Case> {
                 },
             );
         }
+        for line in include_str!("../cases/向听数用例.md").lines() {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let Some(&id) = cells.get(1) else { continue };
+            if !matches!(
+                id.as_bytes(),
+                [b'X', b'T' | b'V' | b'P', b'0'..=b'9', b'0'..=b'9']
+            ) {
+                continue;
+            }
+            let title = if id.starts_with("XT") {
+                format!("{} · {}", cells[4], cells[8])
+            } else {
+                cells[2].into()
+            };
+            cases.insert(
+                id.into(),
+                Case {
+                    title,
+                    tests: vec![],
+                },
+            );
+        }
         for line in concat!(
             include_str!("../cases/regression.jsonl"),
             "\n",
-            include_str!("../cases/scenarios.jsonl")
+            include_str!("../cases/scenarios.jsonl"),
+            "\n",
+            include_str!("../cases/shanten.jsonl")
         )
         .lines()
         .filter(|s| !s.is_empty())
@@ -80,6 +105,7 @@ fn evaluate(id: &str, tests: &[Value], builtin: bool) -> Result<Value> {
         let result = match (builtin, method) {
             (true, "fixture.round") => game::scenario::run(&t["params"]),
             (true, "fixture.group") => shape::group(&t["params"]),
+            (true, "fixture.shanten_checks") => shanten_checks::run(),
             _ => analysis::run(method, &t["params"]),
         };
         let path = if tests.len() == 1 {
@@ -94,7 +120,11 @@ fn evaluate(id: &str, tests: &[Value], builtin: bool) -> Result<Value> {
             }
             Err(e) if builtin => {
                 let out = json!({"fixture_error":e});
-                errors.push(json!({"path":path,"expected":t["expect"],"actual":out}));
+                if t["expect"].get("fixture_error").is_some() {
+                    diff(&t["expect"], &out, &path, &mut errors);
+                } else {
+                    errors.push(json!({"path":path,"expected":t["expect"],"actual":out}));
+                }
                 actual.push(out);
             }
             Err(e) => return Err(e),
