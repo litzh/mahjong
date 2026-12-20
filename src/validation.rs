@@ -1,17 +1,45 @@
+use crate::rules::{GuoShuiMode, RainAction, RainDuration};
 use crate::{model::*, score::rain, tiles::Tile, *};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn read_position(x: &Value) -> Result<Position> {
     let mut p: Position = parse(x)?;
-    if p.ruleset != RULESET {
+    if p.replay_version == Some(1) && x.get("rules").is_none() {
+        p.rules = Rules::V1;
+    }
+    let compatible = match p.replay_version {
+        None | Some(REPLAY_VERSION) => true,
+        Some(1) => p.rules == Rules::V1,
+        _ => false,
+    };
+    if p.ruleset != RULESET || !compatible {
         return Err(invalid("规则版本不匹配"));
     }
     if p.viewer != "public" && p.seat().is_none() {
         return Err(invalid("视角错误"));
     }
-    if p.viewer == "public" && (p.hand.is_some() || p.drawn.is_some() || p.guo_shui.is_some()) {
-        return Err(invalid("公开视角不能提供手牌、摸牌或过水状态"));
+    if p.viewer == "public"
+        && (p.hand.is_some()
+            || p.drawn.is_some()
+            || p.guo_shui.is_some()
+            || !p.xia_yu_done.is_empty())
+    {
+        return Err(invalid("公开视角不能提供手牌、摸牌或本人限制状态"));
+    }
+    match (&p.guo_shui, p.rules.guo_shui) {
+        (None, _) | (Some(GuoShuiState::All(_)), GuoShuiMode::All) => (),
+        (Some(GuoShuiState::Tiles(map)), GuoShuiMode::SameTile) if !map.is_empty() => (),
+        _ => return Err(invalid("过水状态与本副规则不符")),
+    }
+    if !p.xia_yu_done.is_empty()
+        && (!matches!(
+            p.rules.xia_yu_duration,
+            RainDuration::NextTurn | RainDuration::FirstChance
+        ) || p.xia_yu_done.iter().any(|&s| Some(s) == p.seat())
+            || p.xia_yu_done.iter().collect::<BTreeSet<_>>().len() != p.xia_yu_done.len())
+    {
+        return Err(invalid("下雨状态与本副规则不符"));
     }
     if let Some(m) = p.mapping() {
         p.lai.get_or_insert(m.lai);
@@ -252,6 +280,13 @@ fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
     let mut groups = p.clone();
     let mut hand = p.hand.clone();
     let mut checked = false;
+    let mut rain_done = BTreeSet::new();
+    if let Some(s) = p.seat() {
+        rain_done.extend(p.xia_yu_done.iter().map(|&target| (s, target)));
+    }
+    // 允许以后补救时，一个片段结束后才能确定是否仍然漏打。
+    let mut missed = BTreeMap::new();
+    let mut uncertain = BTreeMap::new();
     for (i, e) in events.iter().enumerate() {
         let path = format!("events[{i}]");
         let rev = e["rev"].as_u64().ok_or_else(|| invalid("事件缺少版本"))?;
@@ -435,23 +470,44 @@ fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
                         for target in seat.others() {
                             if let Some((from, suit)) = rain(&groups, target)
                                 && seat != from
+                                && !rain_done.contains(&(seat, target))
                                 && let Some(m) = map
                             {
                                 checked = true;
-                                let eligible = |x: Tile| x.suit() == suit && !m.special(x);
-                                if !eligible(t) {
-                                    if own
-                                        && hand
-                                            .as_ref()
-                                            .is_some_and(|h| h.iter().any(|&x| eligible(x)))
-                                    {
+                                let key = (seat, target);
+                                let mode = p.rules.xia_yu_duration;
+                                let known = if own { hand.as_deref() } else { None };
+                                let action = p.rules.rain_action(m, suit, t, known);
+                                let partial = p.partial.iter().any(|k| k == "hand");
+                                let action = if partial && action == RainAction::NoTile {
+                                    RainAction::Unknown
+                                } else {
+                                    action
+                                };
+                                if mode.finished(action) {
+                                    rain_done.insert(key);
+                                }
+                                match action {
+                                    RainAction::Missed if mode != RainDuration::EveryTurnRepair => {
                                         return Ok(issue(name, "MISSED_RAIN", &path));
                                     }
-                                    if !own || hand.is_none() || !p.partial.is_empty() {
-                                        missing = Some(
-                                            json!({"name":name,"status":"unknown","code":"MISSING_HAND_AT_DISCARD","path":path,"missing":[format!("{seat:?} 当时是否持有可打的普通{}",["万子","饼子","条子"][suit as usize])]}),
-                                        )
+                                    RainAction::Missed => {
+                                        missed.insert(key, issue(name, "MISSED_RAIN", &path));
                                     }
+                                    RainAction::Met if mode == RainDuration::EveryTurnRepair => {
+                                        missed.remove(&key);
+                                        uncertain.remove(&key);
+                                    }
+                                    RainAction::Unknown => {
+                                        let ordinary =
+                                            if p.rules.xia_yu_tiles == rules::RainTiles::Ordinary {
+                                                "普通"
+                                            } else {
+                                                ""
+                                            };
+                                        uncertain.insert(key,json!({"name":name,"status":"unknown","code":"MISSING_HAND_AT_DISCARD","path":path,"missing":[format!("{seat:?} 当时是否持有可打的{ordinary}{}",["万子","饼子","条子"][suit as usize])]}));
+                                    }
+                                    _ => (),
                                 }
                             }
                         }
@@ -469,13 +525,18 @@ fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
             }
         }
     }
-    Ok(missing.unwrap_or_else(|| {
-        if checked {
-            ok(name)
-        } else {
-            unknown(name, "缺少相关事件")
-        }
-    }))
+    Ok(missed
+        .into_values()
+        .next()
+        .or_else(|| uncertain.into_values().next())
+        .or(missing)
+        .unwrap_or_else(|| {
+            if checked {
+                ok(name)
+            } else {
+                unknown(name, "缺少相关事件")
+            }
+        }))
 }
 fn remove(hand: &mut Option<Vec<Tile>>, t: Tile) {
     if let Some(h) = hand

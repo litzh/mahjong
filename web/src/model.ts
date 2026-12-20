@@ -1,7 +1,10 @@
+import type { Rules } from './Rules'
+
 export const seats = ['A', 'B', 'C', 'D'] as const
 export type Seat = (typeof seats)[number]
 export type BySeat<T> = Record<Seat, T>
 export type Config = {
+  rules?: Rules
   human: Seat
   dealer: Seat
   seed: string
@@ -48,13 +51,16 @@ export type GameEvent = {
   entry?: Entry
   replace?: boolean
 }
+type GuoShui = 'jin_ding_only' | 'blocked'
 type Position = {
+  rules: Rules
+  replay_version?: number
   phase: string
   actor?: Seat
   dealer: Seat
   wall_left: number
   hand: string[]
-  guo_shui?: 'jin_ding_only' | 'blocked'
+  guo_shui?: GuoShui | Record<string, GuoShui>
   hand_sizes: BySeat<number>
   indicator: string
   pi: string[]
@@ -69,6 +75,7 @@ type Position = {
 export type Table = {
   game_id: string
   rev: number
+  default_rules: Rules
   position: Position
   legal_actions: Action[]
   needs_input: boolean
@@ -143,7 +150,7 @@ export const names: Record<string, string> = {
   PI_IN_HAND: '手中有皮子',
   TOO_MANY_LAI: '小和不能有多张癞子',
   NO_UNSEEN_COPIES: '无未见牌',
-  PENG_PENG_HU_SELF_DRAW_ONLY: '碰碰和持癞全听，仅可自摸或抢杠',
+  PENG_PENG_HU_SELF_DRAW_ONLY: '见字和，仅可自摸或抢杠',
   GUO_SHUI_JIN_DING_ONLY: '已过水，只能和金顶点炮',
   GUO_SHUI_BLOCKED: '已放过金顶，暂不能和点炮',
   INVALID_SHAPE: '牌型不成立',

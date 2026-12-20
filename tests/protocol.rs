@@ -95,7 +95,7 @@ fn respond(g: &mut Engine, r: usize, from: &str, who: &str, a: Value) -> Value {
 #[test]
 fn protocol_examples_are_executable() {
     let examples = samples();
-    assert_eq!(examples.len(), 17);
+    assert_eq!(examples.len(), 18);
     let mut study = Engine::study();
     let mut table = Engine::play();
     for (mut q, expected) in examples {
@@ -999,7 +999,12 @@ fn guo_shui_survives_replay_but_is_private_and_clears_on_draw() {
     assert_eq!(mid["legal_actions"], json!([{"type":"pass"}]));
     for s in ["public", "A", "B", "C"] {
         assert!(view(&mut g, s)["position"].get("guo_shui").is_none());
-        let events = record(&mut g, s).to_string();
+        let mut public = record(&mut g, s);
+        assert_eq!(
+            public["rules"].take(),
+            json!(wuhan_mahjong::Rules::default())
+        );
+        let events = public.to_string();
         assert!(!events.contains("guo_shui") && !events.contains("timed_out"));
     }
     let check = call(
@@ -1085,6 +1090,136 @@ fn discard_limits_apply_to_analysis_by_source_and_respect_missing_fan() {
             "validate.position",
             json!({"position":public})
         )["error"]["code"],
+        "INVALID_PARAMS"
+    );
+}
+
+#[test]
+fn rules_are_resolved_once_and_replayed_without_fallback() {
+    let mut g = Engine::study();
+    let defaults = call(&mut g, "rules", "rules.defaults", json!({}))["rules"].take();
+    assert_eq!(defaults.as_object().unwrap().len(), 14);
+    assert_eq!(defaults["gang_shang_hua_zi_mo"], true);
+    assert_eq!(defaults["hai_di_zi_mo"], true);
+    assert!(defaults.get("qiang_gang_fan").is_none());
+    let mut args = create(seed(42), "A");
+    for rules in [
+        json!([]),
+        json!(null),
+        json!({"pi_fan":2}),
+        json!({"qiang_gang_fan":"zi_mo"}),
+        json!({"guo_shui":"yes"}),
+        json!({"hai_di_zi_mo":1}),
+    ] {
+        args["rules"] = rules.clone();
+        assert_eq!(
+            query(&mut Engine::study(), "bad", "game.create", args.clone())["error"]["code"],
+            "INVALID_PARAMS",
+            "{rules}"
+        );
+        assert_eq!(
+            query(
+                &mut g,
+                "bad",
+                "analysis.counts",
+                json!({"position":{"ruleset":RULESET,"viewer":"public","rules":rules}})
+            )["error"]["code"],
+            "INVALID_PARAMS"
+        );
+    }
+    let mut expected = defaults.clone();
+    expected["guo_shui"] = json!("same_tile");
+    expected["pi_fan"] = json!(0);
+    args["rules"] = json!({"guo_shui":"same_tile","pi_fan":0});
+    call(&mut g, "new", "game.create", args);
+    let start = view(&mut g, "A");
+    assert_eq!(start["position"]["rules"], expected);
+    assert_eq!(view(&mut g, "public")["position"]["rules"], expected);
+    let discard = start["legal_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["type"] == "discard")
+        .unwrap();
+    act(&mut g, 0, "A", discard.clone());
+    let full = record(&mut g, "full");
+    assert_eq!(full["replay_version"], 2);
+    assert_eq!(full["initial"]["rules"], expected);
+    assert_eq!(record(&mut g, "public")["rules"], expected);
+    let mut loaded = Engine::study();
+    call(
+        &mut loaded,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":full}),
+    );
+    assert_eq!(view(&mut loaded, "A"), view(&mut g, "A"));
+    assert_eq!(record(&mut loaded, "full"), full);
+    let mut branch = Engine::study();
+    call(
+        &mut branch,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":full,"until_rev":0}),
+    );
+    assert_eq!(view(&mut branch, "A"), start);
+    let mut bad = full.clone();
+    bad["initial"]["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("guo_shui");
+    for damaged in [bad, {
+        let mut r = full.clone();
+        r["replay_version"] = json!(1);
+        r
+    }] {
+        assert_eq!(
+            query(
+                &mut Engine::study(),
+                "reject",
+                "replay.load",
+                json!({"game_id":"g","record":damaged})
+            )["error"]["code"],
+            "INCOMPATIBLE_REPLAY"
+        );
+    }
+    let mut v1 = full;
+    v1["initial"].as_object_mut().unwrap().remove("rules");
+    v1["replay_version"] = json!(1);
+    let mut legacy = Engine::study();
+    call(
+        &mut legacy,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":v1}),
+    );
+    assert_eq!(view(&mut legacy, "A")["position"]["rules"], defaults);
+    assert_eq!(view(&mut legacy, "A")["position"]["replay_version"], 1);
+    assert_eq!(record(&mut legacy, "full"), v1);
+}
+
+#[test]
+fn tile_specific_guo_shui_is_private_in_positions() {
+    let mut g = Engine::study();
+    let mut p = json!({"ruleset":RULESET,"viewer":"A","indicator":"4b","phase":"waiting",
+        "rules":{"guo_shui":"same_tile"},"guo_shui":{"6t":"blocked"},
+        "hand":["4w","5w","6w","7t","8t","9t","4t","5t","8w","8w"],
+        "melds":{"A":[{"type":"chi","tiles":["1w","2w","3w"],"take":"1w","from":"D"}],"B":[],"C":[],"D":[]},
+        "singles":{"A":["5b","5b"],"B":[],"C":[],"D":[]}});
+    let r = call(
+        &mut g,
+        "tile",
+        "analysis.waits",
+        json!({"position":p,"tiles":["3t","6t"],"sources":[{"type":"dian_pao","from":"B"}]}),
+    );
+    assert_eq!(r["waits"][0]["by_source"][0]["can_hu"], true);
+    assert_eq!(
+        r["waits"][1]["by_source"][0]["reasons"][0]["code"],
+        "GUO_SHUI_BLOCKED"
+    );
+    p["rules"]["guo_shui"] = json!("off");
+    assert_eq!(
+        query(&mut g, "bad", "analysis.counts", json!({"position":p}))["error"]["code"],
         "INVALID_PARAMS"
     );
 }

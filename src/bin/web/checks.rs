@@ -6,6 +6,7 @@ fn setup(policy: Policy) -> Table {
     Table::new(
         new_id(),
         Settings {
+            rules: Default::default(),
             seed: "42".into(),
             bot_seed: "".into(),
             human: Seat::A,
@@ -158,6 +159,7 @@ fn basic_bot_uses_public_pi_on_first_turn() {
     let mut t = Table::new(
         new_id(),
         Settings {
+            rules: Default::default(),
             seed: "42".into(),
             bot_seed: "".into(),
             human: Seat::B,
@@ -185,6 +187,7 @@ fn winning_replay_and_balances_match() {
         let mut t = Table::new(
             new_id(),
             Settings {
+                rules: Default::default(),
                 seed: seed.to_string(),
                 bot_seed: "".into(),
                 human: Seat::A,
@@ -238,4 +241,47 @@ fn winning_replay_and_balances_match() {
                 .unwrap()
         );
     }
+}
+
+#[test]
+fn configured_round_keeps_rules_on_replay_branch_and_next_deal() {
+    let settings: Settings = serde_json::from_value(
+        json!({"human":"A","dealer":"A","policy":"basic","seed":"42",
+            "rules":{"gang_shang_hua_zi_mo":false,"hai_di_zi_mo":false,"guo_shui":"same_tile",
+                "peng_peng_all_wait":"four_open","pi_fan":0,"qi_pi_red":false,
+                "quan_qiu_ren_exemption":"include_discard_allow_pi","xia_yu_tiles":"all_suited",
+                "xia_yu_duration":"first_chance","tui_jin_dealer":false,
+                "tui_jin_liability":"end_with_pi_exempt","closed_by_openings_only":true,
+                "stack_multipliers":false,"interim_multiplier":"lai_and_closed"}
+        }),
+    )
+    .unwrap();
+    let rules = json!(settings.rules);
+    let mut t = Table::new(new_id(), settings).unwrap();
+    let initial = t.snapshot(false).unwrap();
+    assert_eq!(initial["position"]["rules"], rules);
+    assert_eq!(
+        initial["default_rules"],
+        json!(wuhan_mahjong::Rules::default())
+    );
+    while !t.ended() {
+        assert!(t.rev() < 400);
+        t.advance(action(&t.snapshot(false).unwrap())).unwrap();
+    }
+    let mut saved = t.archive();
+    assert_eq!(saved["record"]["initial"]["rules"], rules);
+    assert_eq!(
+        Table::restore(new_id(), &saved, None).unwrap().archive(),
+        saved
+    );
+    assert_eq!(
+        t.branch(new_id(), 0).unwrap().snapshot(false).unwrap()["position"],
+        initial["position"]
+    );
+    assert_eq!(
+        t.next(new_id()).unwrap().archive()["record"]["initial"]["rules"],
+        rules
+    );
+    saved["session"]["config"]["rules"]["pi_fan"] = json!(1);
+    assert!(Table::restore(new_id(), &saved, None).is_err());
 }

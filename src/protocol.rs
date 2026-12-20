@@ -133,7 +133,7 @@ impl Engine {
             "engine.info" => {
                 fields(p, &[])?;
                 Ok(
-                    json!({"mode":if self.study{"study"}else{"play"},"protocol":1,"rulesets":[RULESET],"shuffle":[tiles::SHUFFLE],"replay_version":1}),
+                    json!({"mode":if self.study{"study"}else{"play"},"protocol":1,"rulesets":[RULESET],"shuffle":[tiles::SHUFFLE],"replay_version":REPLAY_VERSION}),
                 )
             }
             "game.create" | "replay.load" => {
@@ -192,7 +192,7 @@ impl Engine {
                             }
                             game.export()
                         } else {
-                            json!({"viewer":p["viewer"],"ruleset":RULESET,"replay_version":1,"events":game.visible_events(viewer(p)?,-1)})
+                            json!({"viewer":p["viewer"],"ruleset":RULESET,"rules":game.rules(),"replay_version":game.replay_version(),"events":game.visible_events(viewer(p)?,-1)})
                         };
                         Ok(json!({"record":r}))
                     }

@@ -1,0 +1,259 @@
+import { ArrowLeft, SlidersHorizontal, ChevronRight } from 'lucide-react'
+import type { Table } from './model'
+
+type Option = readonly [string | number | boolean, string]
+type Field = readonly [string, string, string, string, readonly Option[]]
+const ziMo = [
+  [true, '另加自摸 1 番'],
+  [false, '不另加自摸番'],
+] as const
+const groups = [
+  [
+    '和牌与计番',
+    [
+      ['Q01', 'gang_shang_hua_zi_mo', '杠上花', '杠后补牌和牌时，是否另计自摸。', ziMo],
+      ['Q02', 'hai_di_zi_mo', '海底', '海底和牌时，是否另计自摸。', ziMo],
+      [
+        'Q08',
+        'guo_shui',
+        '过水',
+        '放过非金顶仍可接金顶。摸牌、补牌或吃碰生效后解除。',
+        [
+          ['all', '限制所有牌'],
+          ['same_tile', '仅限制同牌'],
+          ['off', '关闭'],
+        ],
+      ],
+      [
+        'Q12',
+        'peng_peng_all_wait',
+        '见字和',
+        '碰碰和持癞全听，只可自摸或抢杠。不逐张核算 6 番。',
+        [
+          ['shape', '按牌型，含暗刻'],
+          ['four_open', '须四组开口'],
+          ['off', '关闭'],
+        ],
+      ],
+    ],
+  ],
+  [
+    '皮子与推金',
+    [
+      [
+        'Q22',
+        'pi_fan',
+        '普通皮子杠',
+        '红中仍计 1 番，癞子仍计 2 番。',
+        [
+          [1, '每张 1 番'],
+          [0, '不计番'],
+        ],
+      ],
+      [
+        'Q24',
+        'qi_pi_red',
+        '七皮计数',
+        '仅影响七皮，红中仍计入十杠。',
+        [
+          [true, '计入红中'],
+          [false, '不计红中'],
+        ],
+      ],
+      [
+        'Q42',
+        'tui_jin_dealer',
+        '推金的公开番数',
+        '按公开牌组与杠计算，不预加硬和或来牌番。',
+        [
+          [true, '计庄家 1 番'],
+          [false, '不计庄家番'],
+        ],
+      ],
+      [
+        'Q44',
+        'tui_jin_liability',
+        '推金留皮承包',
+        '始终可打特殊牌不补。只调整有机会推完却留皮时的责任。',
+        [
+          ['any_retained', '留皮须复核'],
+          ['end_with_pi_exempt', '打皮不补时本轮豁免'],
+          ['off', '关闭留皮承包'],
+        ],
+      ],
+    ],
+  ],
+  [
+    '承包与下雨',
+    [
+      [
+        'Q33',
+        'quan_qiu_ren_exemption',
+        '全求人点炮豁免',
+        '检查点炮者的二五八将。癞子不能作为将牌豁免。',
+        [
+          ['remaining', '仅剩余手牌'],
+          ['include_discard', '含点炮张'],
+          ['remaining_allow_pi', '剩余手牌，认可将皮'],
+          ['include_discard_allow_pi', '含点炮张，认可将皮'],
+        ],
+      ],
+      [
+        'Q37',
+        'xia_yu_tiles',
+        '下雨的有效牌',
+        '须同花色。特殊牌仅在打出不补时计入。',
+        [
+          ['ordinary', '仅普通牌'],
+          ['include_pi', '普通牌和皮子'],
+          ['include_lai', '普通牌和癞子'],
+          ['all_suited', '普通牌、皮子和癞子'],
+        ],
+      ],
+      [
+        'Q38',
+        'xia_yu_duration',
+        '下雨的时限',
+        '按每位清一色候选者分别检查。补救可撤销此前的漏打。',
+        [
+          ['every_turn', '每轮，不可补救'],
+          ['next_turn', '仅下一轮'],
+          ['first_chance', '仅首次有牌时'],
+          ['every_turn_repair', '每轮，允许补救'],
+        ],
+      ],
+    ],
+  ],
+  [
+    '倍数与途中结算',
+    [
+      [
+        'Q53',
+        'closed_by_openings_only',
+        '未开口与三阳',
+        '决定暗杠或单张杠能否免去未开口罚分。',
+        [
+          [false, '未开口且未开杠'],
+          [true, '只看未开口'],
+        ],
+      ],
+      [
+        'Q55',
+        'stack_multipliers',
+        '倍数叠加',
+        '未开口或三阳遇到翻倍时的合并方式。',
+        [
+          [true, '相乘'],
+          [false, '只取较高倍数'],
+        ],
+      ],
+      [
+        'Q56',
+        'interim_multiplier',
+        '七皮、十杠的途中金顶',
+        '每家以 100 分为基数，癞子翻倍指风癞子或将癞子。',
+        [
+          ['none', '固定 100 分'],
+          ['lai', '只计癞子翻倍'],
+          ['lai_and_closed', '癞子和未开口倍数'],
+        ],
+      ],
+    ],
+  ],
+] as const satisfies readonly (readonly [string, readonly Field[]])[]
+
+type RuleField = (typeof groups)[number][1][number]
+export type Rules = { [F in RuleField as F[1]]: F[4][number][0] }
+
+export function changes(t: Table, rules: Rules = t.position.rules) {
+  return groups.reduce(
+    (n, [, fields]) => n + fields.filter(([, key]) => rules[key] !== t.default_rules[key]).length,
+    0,
+  )
+}
+
+export function RuleButton({ t, rules, edit }: { t: Table; rules: Rules; edit: () => void }) {
+  const count = changes(t, rules)
+  return (
+    <button type="button" className="rule-button" aria-label="规则设置" onClick={edit}>
+      <SlidersHorizontal size={17} /> 规则设置 <span>{count ? '已改 ' + count + ' 项' : '默认规则'}</span>
+      <ChevronRight size={16} />
+    </button>
+  )
+}
+
+type Props = { t: Table; rules: Rules; onChange?: (rules: Rules) => void; done?: () => void }
+export function RuleSettings({ t, rules, onChange, done }: Props) {
+  const count = changes(t, rules)
+  const legacy = !onChange && t.position.replay_version === 1
+  return (
+    <div className="rule-settings">
+      <div className="row">
+        <strong>
+          {count ? '已改 ' + count + ' 项' : '默认规则'} · 共 {Object.keys(rules).length} 项
+        </strong>
+        {onChange && (
+          <button type="button" className="link" disabled={!count} onClick={() => onChange(t.default_rules)}>
+            恢复默认
+          </button>
+        )}
+      </div>
+      <p>
+        {legacy
+          ? '旧版牌谱沿用三笔各加自摸 1 番的抢杠计法。'
+          : '抢杠按大和，三家须各满 6 番。仅加杠者一笔加点炮 1 番，由加杠者承包。'}
+      </p>
+      <div className="rule-list">
+        {groups.map(([title, fields]) => (
+          <section key={title}>
+            <h3>{title}</h3>
+            {fields.map(([id, key, label, hint, options]) => {
+              const current = rules[key]
+              const modified = current !== t.default_rules[key]
+              return (
+                <div className="rule-row" key={key} data-modified={modified}>
+                  <div>
+                    <span>{id}</span>
+                    {label}
+                    <small>{hint}</small>
+                  </div>
+                  {onChange ? (
+                    <select
+                      aria-label={label}
+                      data-rule={key}
+                      value={String(current)}
+                      onChange={(e) => {
+                        const selected = options.find(([v]) => String(v) === e.currentTarget.value)
+                        if (selected) onChange({ ...rules, [key]: selected[0] })
+                      }}
+                    >
+                      {options.map(([v, name]) => (
+                        <option key={String(v)} value={String(v)}>
+                          {name}
+                          {v === t.default_rules[key] ? '（默认）' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <strong data-rule={key}>{options.find(([v]) => current === v)?.[1]}</strong>
+                  )}
+                </div>
+              )
+            })}
+          </section>
+        ))}
+      </div>
+      <div className="row rule-footer">
+        <small>
+          {onChange ? '开局后规则锁定，每副牌谱均保存完整设置。' : '本副规则已锁定，复盘和分支沿用此设置。'}
+        </small>
+        {done && (
+          <button type="button" className="gold" onClick={done}>
+            <ArrowLeft size={16} />
+            返回开局
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}

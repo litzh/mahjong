@@ -59,7 +59,16 @@ fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<V
                 if left == 0 {
                     score::Judgment::rejected(src, "NO_UNSEEN_COPIES").summary
                 } else {
-                    judge(p, s, tile, src, &shapes, p.guo_shui, None).summary
+                    judge(
+                        p,
+                        s,
+                        tile,
+                        src,
+                        &shapes,
+                        p.guo_shui.as_ref().and_then(|state| state.at(tile)),
+                        None,
+                    )
+                    .summary
                 }
             })
             .collect();
@@ -69,6 +78,10 @@ fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<V
 }
 pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
     match method {
+        "rules.defaults" => {
+            fields(args, &[])?;
+            return Ok(json!({"ruleset":RULESET,"rules":Rules::default()}));
+        }
         "rules.tiles" => {
             fields(args, &["indicator"])?;
             let t = parse(&args["indicator"])?;
@@ -146,11 +159,20 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
             p.groups(s),
             p.drawn.is_none().then_some(tile),
         );
-        let mut result = judge(&p, s, tile, src, &shapes, p.guo_shui, None).full;
+        let mut result = judge(
+            &p,
+            s,
+            tile,
+            src,
+            &shapes,
+            p.guo_shui.as_ref().and_then(|state| state.at(tile)),
+            None,
+        )
+        .full;
         if let Some(events) = args.get("events") {
             // 事件截至当前局面。以片段起点为基准，不能在终点局面上重复累加。
             let checked = validation::validate(
-                &json!({"position":{"ruleset":RULESET,"viewer":s},"events":events}),
+                &json!({"position":{"ruleset":RULESET,"rules":p.rules,"viewer":s},"events":events}),
                 true,
             )?;
             if checked["checks"]

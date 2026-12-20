@@ -4,6 +4,7 @@ import { ChevronDown, FolderClock, Gauge, Pause, Play, Plus, StepForward, X } fr
 import { type Table, ApiError, defaults, api } from './model'
 import { Brand } from './Art'
 import { Board } from './Board'
+import { RuleSettings } from './Rules'
 import { Sidebar } from './Sidebar'
 import { Archives, Modal, type ModalKind, type Recent, Settlement, Setup } from './Dialogs'
 import './style.css'
@@ -265,6 +266,7 @@ function App() {
           step={(action) => run('step', { ...current, action })}
         />
         <Sidebar
+          showRules={() => open('rules')}
           {...{ t, live, selected, jump, exit, loading }}
           full={!!review?.full}
           reviewing={!!review}
@@ -274,11 +276,20 @@ function App() {
       </main>
       {modal && (
         <Modal
-          title={{ new: '新对局', files: '本地牌谱', result: '第 ' + live.session.round + ' 副结算' }[modal]}
+          title={
+            {
+              rules: '本副规则',
+              new: '新对局',
+              files: '本地牌谱',
+              result: '第 ' + live.session.round + ' 副结算',
+            }[modal]
+          }
           close={() => open(null)}
         >
           {modal === 'new' ? (
             <Setup {...{ t, run }} />
+          ) : modal === 'rules' ? (
+            <RuleSettings t={t} rules={t.position.rules} />
           ) : modal === 'files' ? (
             <Archives t={live} list={recent()} {...{ run, notify }} />
           ) : (

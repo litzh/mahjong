@@ -17,8 +17,9 @@ pub(super) fn duties(p: &Position, s: Seat) -> Duties {
     for other in s.others() {
         if let Some((from, suit)) = score::rain(p, other)
             && from != s
+            && !p.xia_yu_done.contains(&other)
             && !rain.contains(&suit)
-            && hand.iter().any(|&t| t.suit() == suit && !map.special(t))
+            && hand.iter().any(|&t| p.rules.rain_tile(map, suit, t))
         {
             rain.push(suit);
         }
@@ -67,7 +68,17 @@ pub(super) fn decide(
             tile,
             replace: false,
         } if map.pi.contains(&tile) && duty.push => 1,
-        Discard { tile } if duty.rain.contains(&tile.suit()) => 2,
+        Discard { tile }
+        | DanGang {
+            tile,
+            replace: false,
+        } if duty
+            .rain
+            .iter()
+            .any(|&suit| p.rules.rain_tile(map, suit, tile)) =>
+        {
+            2
+        }
         DanGang { tile, .. } if map.pi.contains(&tile) => 3,
         Discard { .. } | JiaGang { .. } | AnGang { .. } => 4,
         _ => 5,

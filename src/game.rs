@@ -9,6 +9,8 @@ use std::{
     cmp::Reverse,
     collections::{BTreeSet, VecDeque},
 };
+#[cfg(test)]
+mod rule_tests;
 pub(crate) mod scenario;
 
 #[derive(Clone)]
@@ -20,7 +22,7 @@ pub(crate) struct Game {
     map: Mapping,
     board: Position,
     hands: Seats<Vec<Tile>>,
-    guo_shui: Seats<GuoShui>,
+    guo_shui: Seats<GuoShuiState>,
     drawn: Option<Drawn>,
     phase: Phase,
     actor: Option<Seat>,
@@ -52,12 +54,26 @@ impl Game {
     pub fn create(p: &Value) -> Result<Self> {
         fields(
             p,
-            &["game_id", "setup", "ruleset", "dealer", "previous_jin_ding"],
+            &[
+                "game_id",
+                "setup",
+                "ruleset",
+                "dealer",
+                "previous_jin_ding",
+                "rules",
+            ],
         )?;
         if p["ruleset"] != RULESET {
             return Err(invalid("规则版本不匹配"));
         }
+        let rules = p
+            .get("rules")
+            .map(Rules::read_object)
+            .transpose()
+            .map_err(|e| invalid(&format!("规则配置错误，{e}")))?
+            .unwrap_or_default();
         let mut initial = tiles::setup(&p["setup"])?;
+        initial["rules"] = json!(rules);
         initial["dealer"] = p["dealer"].clone();
         initial["previous_jin_ding"] = p["previous_jin_ding"].clone();
         Self::start(string(p, "game_id")?.to_owned(), initial)
@@ -81,6 +97,12 @@ impl Game {
         let map = Mapping::new(wall[53]);
         let board = Position {
             ruleset: RULESET.into(),
+            replay_version: initial.get("rules").is_none().then_some(1),
+            rules: initial
+                .get("rules")
+                .map(parse)
+                .transpose()?
+                .unwrap_or(Rules::V1),
             viewer: "public".into(),
             dealer: Some(dealer),
             previous_jin_ding: Some(prev),
@@ -160,7 +182,13 @@ impl Game {
         if let Some(s) = who {
             p.viewer = s.name().into();
             p.hand = Some(self.hands[&s].clone());
-            p.guo_shui = self.guo_shui.get(&s).copied();
+            p.guo_shui = self.guo_shui.get(&s).cloned();
+            p.xia_yu_done = self
+                .obligations
+                .rain_done
+                .iter()
+                .filter_map(|&(player, target)| (player == s).then_some(target))
+                .collect();
             if self.actor == who {
                 p.drawn = self.drawn
             }
@@ -248,7 +276,7 @@ impl Game {
             t,
             src,
             &shapes,
-            self.guo_shui.get(&s).copied(),
+            self.guo_shui.get(&s).and_then(|state| state.at(t)),
             settle.then_some(&evidence),
         )
     }
@@ -366,6 +394,11 @@ impl Game {
     }
     // 在取走打出的牌以前判断本次是否有机会推金。海底摸牌不进入此处。
     fn check_push(&mut self, s: Seat, tile: Tile, replace: bool) {
+        use rules::TuiJinLiability::*;
+        let liability = self.board.rules.tui_jin_liability;
+        if liability == Off {
+            return;
+        }
         let hand = &self.hands[&s];
         let held = hand.iter().filter(|t| self.map.pi.contains(t)).count();
         let played_pi = self.map.pi.contains(&tile);
@@ -376,7 +409,7 @@ impl Game {
         }
         // 补牌后仍可继续推。余 13 张打出一张皮子后不能再补，已尽本回合义务。
         // 牌墙允许补牌时，主动不补且仍留皮，终局需要复核承包。
-        if replace || (self.wall.len() == 13 && played_pi) {
+        if replace || (played_pi && (self.wall.len() == 13 || liability == EndWithPiExempt)) {
             return;
         }
         if score::push_obligation(&self.board, s, held) {
@@ -384,13 +417,27 @@ impl Game {
         }
     }
     fn check_rain(&mut self, s: Seat, t: Tile) {
+        use rules::{RainAction, RainDuration};
+        let rules = self.board.rules;
         for target in s.others() {
             if let Some((from, suit)) = score::rain(&self.board, target)
                 && s != from
+                && !self.obligations.rain_done.contains(&(s, target))
             {
-                let ordinary = |x: Tile| x.suit() == suit && !self.map.special(x);
-                if !ordinary(t) && self.hands[&s].iter().any(|&x| ordinary(x)) {
+                let action = rules.rain_action(self.map, suit, t, Some(&self.hands[&s]));
+                if rules.xia_yu_duration.finished(action) {
+                    self.obligations.rain_done.insert((s, target));
+                }
+                if action == RainAction::Missed {
                     self.obligations.missed.entry(target).or_default().insert(s);
+                } else if action == RainAction::Met
+                    && rules.xia_yu_duration == RainDuration::EveryTurnRepair
+                    && let Some(missed) = self.obligations.missed.get_mut(&target)
+                {
+                    missed.remove(&s);
+                    if missed.is_empty() {
+                        self.obligations.missed.remove(&target);
+                    }
                 }
             }
         }
@@ -401,8 +448,14 @@ impl Game {
     }
     fn gang_counts(&self, s: Seat) -> (usize, usize) {
         let singles = self.board.single(s);
-        let pi = singles.iter().filter(|t| self.map.pi.contains(t)).count();
-        let mut total = pi + 2 * (singles.len() - pi);
+        let pi = singles
+            .iter()
+            .filter(|&&t| {
+                self.map.pi.contains(&t) && (t != tiles::RED || self.board.rules.qi_pi_red)
+            })
+            .count();
+        // 红中即使不计七皮，仍只在十杠中计一个杠。
+        let mut total = singles.len() + singles.iter().filter(|&&t| t == self.map.lai).count();
         for m in self.board.groups(s) {
             total += match m.kind {
                 Kind::AnGang => 2,
@@ -418,8 +471,11 @@ impl Game {
             return;
         }
         self.paid = true;
-        let lines:Vec<_>=s.others().into_iter().map(|other|json!({"seat":other,"base":score::fraction(100,1),"fan":null,"items":[],"amount":score::fraction(100,1),"multiplier":1})).collect();
-        self.record(json!({"kind":if pi>=7{"qi_pi"}else{"shi_gang"},"seat":s,"jin_ding":true,"lines":lines,"liability":[],"delta":per_seat(|x|score::fraction(if x==s{300}else{-100},1))}))
+        self.record(score::interim(
+            &self.board,
+            s,
+            if pi >= 7 { "qi_pi" } else { "shi_gang" },
+        ))
     }
     fn meld(&mut self, s: Seat, m: Meld) {
         self.board.melds.get_mut(&s).unwrap().push(m.clone());
@@ -585,7 +641,7 @@ impl Game {
         }
         // 此时整批响应已经校验，且无人报和成功。按打出时的局面判断放弃的机会，
         // 吃碰意向落选仍算放过，只有实际吃碰或摸到牌才解除。
-        if self.phase == Phase::Claim {
+        if self.phase == Phase::Claim && self.board.rules.guo_shui != rules::GuoShuiMode::Off {
             for s in from.others() {
                 if let Some(j) = self.hu(s, false) {
                     let limit = if j.summary["jin_ding"] == true {
@@ -593,7 +649,13 @@ impl Game {
                     } else {
                         GuoShui::JinDingOnly
                     };
-                    self.guo_shui.insert(s, limit);
+                    GuoShuiState::record(
+                        &mut self.guo_shui,
+                        self.board.rules.guo_shui,
+                        s,
+                        tile,
+                        limit,
+                    );
                 }
             }
         }
@@ -722,17 +784,35 @@ impl Game {
         }
         n == [4; 34]
     }
+    pub(crate) fn replay_version(&self) -> u8 {
+        self.board.replay_version.unwrap_or(REPLAY_VERSION)
+    }
     pub fn export(&self) -> Value {
-        json!({"replay_version":1,"ruleset":RULESET,"viewer":"full","initial":self.initial,"steps":self.steps})
+        json!({"replay_version":self.replay_version(),"ruleset":RULESET,"viewer":"full","initial":self.initial,"steps":self.steps})
+    }
+    pub(crate) fn rules(&self) -> Rules {
+        self.board.rules
     }
     pub fn load(p: &Value) -> Result<Self> {
         fields(p, &["game_id", "record", "until_rev"])?;
         let r = &p["record"];
         let bad = || error("INCOMPATIBLE_REPLAY", "需要兼容的完整牌谱");
-        if r["viewer"] != "full" || r["ruleset"] != RULESET || r["replay_version"] != 1 {
+        if r["viewer"] != "full" || r["ruleset"] != RULESET {
             return Err(bad());
         }
-        let initial = &r["initial"];
+        let initial = r["initial"].clone();
+        if !initial.is_object() {
+            return Err(bad());
+        }
+        if r["replay_version"] == REPLAY_VERSION {
+            // 存档必须自包含，缺字段时不能默默使用本机默认值。
+            let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
+            if initial["rules"] != json!(rules) {
+                return Err(bad());
+            }
+        } else if r["replay_version"] != 1 || initial.get("rules").is_some() {
+            return Err(bad());
+        }
         let steps = r["steps"].as_array().ok_or_else(bad)?;
         let until = if p.get("until_rev").is_some() {
             parse(&p["until_rev"])?
@@ -749,14 +829,14 @@ impl Game {
                 if initial["shuffle"] != tiles::SHUFFLE {
                     return Err(bad());
                 }
-                let (dice, wall) = tiles::seeded(string(initial, "seed")?)?;
+                let (dice, wall) = tiles::seeded(string(&initial, "seed")?)?;
                 if json!(wall) != initial["wall"] || json!(dice) != initial["dice"] {
                     return Err(error("REPLAY_MISMATCH", "种子与牌墙不一致"));
                 }
             }
             _ => return Err(bad()),
         }
-        let mut g = Self::start(string(p, "game_id")?.into(), initial.clone())?;
+        let mut g = Self::start(string(p, "game_id")?.into(), initial)?;
         for (i, step) in steps.iter().take(until).enumerate() {
             let mismatch = || json!({"code":"REPLAY_MISMATCH","message":"重放结果与记录不一致","details":{"rev":i+1}});
             let method = string(step, "method")?;

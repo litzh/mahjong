@@ -536,3 +536,95 @@ dialog:has(.settlement) {
 .dialog [role='alert'] {
   color: #ffb39a;
 }
+
+button.rule-button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 12px;
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  background: #ffffff04;
+}
+button.rule-button:hover {
+  background: #ffffff0c;
+}
+.rule-button span {
+  margin-left: auto;
+  color: var(--gold);
+  font-size: 13px;
+}
+dialog:has(.rule-settings) {
+  width: min(700px, 90vw);
+}
+.rule-settings > .row:first-child {
+  color: var(--gold);
+  min-height: 24px;
+}
+.rule-settings button:disabled {
+  opacity: 0.5;
+}
+.dialog .rule-settings p {
+  margin: 6px 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.rule-list {
+  max-height: calc(90vh - 237px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 12px;
+  border-block: 1px solid var(--line);
+}
+.dialog .rule-list h3 {
+  color: var(--gold);
+  font-size: 14px;
+  margin: 18px 0 2px;
+}
+.rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  gap: 14px;
+}
+.rule-row + .rule-row {
+  border-top: 1px solid #ffffff0d;
+}
+.rule-row span {
+  color: var(--muted);
+  font:
+    12px ui-monospace,
+    monospace;
+  padding-right: 10px;
+}
+.rule-settings small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.rule-row small {
+  margin-top: 4px;
+}
+.rule-row select {
+  flex: 0 0 222px;
+  padding: 8px;
+  border: 1px solid #455353;
+  background: #122022;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.rule-row strong {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.rule-row[data-modified='true'] [data-rule],
+.info button.custom-rules {
+  color: var(--gold);
+  border-color: #efc78080;
+}
+.rule-footer {
+  margin-top: 17px;
+}

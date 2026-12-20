@@ -16,7 +16,9 @@ import {
 } from './model'
 import { Mascot, Tile } from './Art'
 
-export type ModalKind = 'new' | 'files' | 'result' | null
+import { RuleButton, RuleSettings } from './Rules'
+
+export type ModalKind = 'rules' | 'new' | 'files' | 'result' | null
 export type Recent = { id: string; at: number; config: Config; round: number; rev: number; ended: boolean }
 type Run = (op: string, params: object) => void
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -45,7 +47,23 @@ export function Modal({ title, close, children }: { title: string; close: () => 
   )
 }
 export function Setup({ t, run }: { t: Table; run: Run }) {
-  const [cfg, set] = useState({ ...defaults, ...t.session.config, seed: '', bot_seed: '' })
+  const [cfg, set] = useState({
+    ...defaults,
+    ...t.session.config,
+    rules: t.position.rules,
+    seed: '',
+    bot_seed: '',
+  })
+  const [editing, edit] = useState(false)
+  if (editing)
+    return (
+      <RuleSettings
+        t={t}
+        rules={cfg.rules}
+        onChange={(rules) => set({ ...cfg, rules })}
+        done={() => edit(false)}
+      />
+    )
   return (
     <form
       onSubmit={(e) => {
@@ -141,6 +159,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           onChange={(e) => set({ ...cfg, bot_seed: e.target.value.trim() })}
         />
       </details>
+      <RuleButton t={t} rules={cfg.rules} edit={() => edit(true)} />
       <button className="gold start" type="submit">
         开始对局
         <ArrowRight />

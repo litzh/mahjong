@@ -1,4 +1,7 @@
-use crate::tiles::{Mapping, Tile};
+use crate::{
+    rules::{GuoShuiMode, Rules},
+    tiles::{Mapping, Tile},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -85,6 +88,43 @@ pub enum GuoShui {
     JinDingOnly,
     Blocked,
 }
+/// 全牌过水沿用原有字符串，同牌过水分别记录每个牌面的限制。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GuoShuiState {
+    All(GuoShui),
+    Tiles(BTreeMap<Tile, GuoShui>),
+}
+impl GuoShuiState {
+    pub fn at(&self, tile: Tile) -> Option<GuoShui> {
+        match self {
+            Self::All(limit) => Some(*limit),
+            Self::Tiles(tiles) => tiles.get(&tile).copied(),
+        }
+    }
+    pub(crate) fn record(
+        states: &mut Seats<Self>,
+        mode: GuoShuiMode,
+        seat: Seat,
+        tile: Tile,
+        limit: GuoShui,
+    ) {
+        match mode {
+            GuoShuiMode::Off => (),
+            GuoShuiMode::All => {
+                states.insert(seat, Self::All(limit));
+            }
+            GuoShuiMode::SameTile => {
+                if let Self::Tiles(tiles) = states
+                    .entry(seat)
+                    .or_insert_with(|| Self::Tiles(BTreeMap::new()))
+                {
+                    tiles.insert(tile, limit);
+                }
+            }
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -157,6 +197,11 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct Position {
     pub ruleset: String,
+    // 旧谱的局面交给独立分析时仍须按原版计番。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_version: Option<u8>,
+    #[serde(default, deserialize_with = "Rules::read_object")]
+    pub rules: Rules,
     pub viewer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dealer: Option<Seat>,
@@ -183,7 +228,9 @@ pub struct Position {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand: Option<Vec<Tile>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub guo_shui: Option<GuoShui>,
+    pub guo_shui: Option<GuoShuiState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xia_yu_done: Vec<Seat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

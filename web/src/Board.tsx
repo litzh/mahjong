@@ -177,13 +177,20 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
     ...t.duties.rain.map((i) => '下雨 · ' + '万筒条'[i]),
     p.wall_left === 13 ? '本轮不能补牌' : '',
   ].filter(Boolean)
-  const limit = t.peng_peng_all_wait
-    ? '碰碰和全听 · 仅自摸或抢杠'
-    : p.guo_shui === 'blocked'
-      ? '已过水 · 暂不能和点炮'
-      : p.guo_shui === 'jin_ding_only'
-        ? '已过水 · 点炮须金顶'
-        : ''
+  const blockedTiles = typeof p.guo_shui === 'object' ? p.guo_shui : {}
+  const tileLimit = (tile: string) =>
+    tileName(tile) + (blockedTiles[tile] === 'blocked' ? '禁和点炮' : '须金顶')
+  const limits = Object.keys(blockedTiles).map(tileLimit)
+  function limitText() {
+    if (t.peng_peng_all_wait) return '见字和 · 仅自摸或抢杠'
+    if (p.guo_shui === 'blocked') return '已过水 · 暂不能和点炮'
+    if (p.guo_shui === 'jin_ding_only') return '已过水 · 点炮须金顶'
+    if (!limits.length) return ''
+    if (p.pending && blockedTiles[p.pending.tile] && p.phase === 'claim')
+      return '过水 · ' + tileLimit(p.pending.tile)
+    return '过水 · ' + (limits.length > 2 ? limits.length + ' 种牌受限' : limits.join('、'))
+  }
+  const limit = limitText()
   return (
     <div className="controls" aria-live="polite">
       {t.outcome && !reviewing ? (
@@ -197,8 +204,8 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
               className="hu-limit"
               title={
                 t.peng_peng_all_wait
-                  ? '四组刻或杠之外能留一张癞子单钓，不能和他人打出的牌。暗刻也算。'
-                  : '本人摸牌、补牌或吃碰生效后解除。抢杠按自摸处理。'
+                  ? '四组刻或杠之外能留一张癞子单钓，不能和普通点炮。'
+                  : [...limits, '本人摸牌、补牌或吃碰生效后解除。抢杠不受限制。'].join('。')
               }
             >
               <TriangleAlert size={14} />

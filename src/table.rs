@@ -15,6 +15,8 @@ pub enum Policy {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default, deserialize_with = "Rules::read_object")]
+    pub rules: Rules,
     pub human: Seat,
     pub dealer: Seat,
     pub policy: Policy,
@@ -62,7 +64,7 @@ impl Table {
         let cfg = &session.config;
         tiles::choose(&cfg.bot_seed, 1, 1)?;
         let game = Game::create(&json!({
-            "game_id":id,"ruleset":RULESET,"dealer":cfg.dealer,
+            "game_id":id,"ruleset":RULESET,"rules":cfg.rules,"dealer":cfg.dealer,
             "previous_jin_ding":session.previous,
             "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":cfg.seed}
         }))?;
@@ -85,7 +87,7 @@ impl Table {
         if archive["format"] != FORMAT || archive["bot_version"] != POLICY_VERSION {
             return Err(invalid("需要兼容的武汉麻将 Web 牌谱"));
         }
-        let session: Session = parse(&archive["session"])?;
+        let mut session: Session = parse(&archive["session"])?;
         if session.round == 0
             || session.round > 1_000_000
             || session
@@ -111,10 +113,14 @@ impl Table {
         if let Some(n) = until {
             args["until_rev"] = json!(n)
         }
-        Ok(Self {
-            game: Game::load(&args)?,
-            session,
-        })
+        let game = Game::load(&args)?;
+        if archive["session"]["config"].get("rules").is_none() {
+            // 旧存档未写入此字段。完整牌谱始终是恢复规则的依据。
+            session.config.rules = game.rules();
+        } else if session.config.rules != game.rules() {
+            return Err(invalid("牌谱与对局规则不匹配"));
+        }
+        Ok(Self { game, session })
     }
     pub fn branch(&self, id: String, at: u64) -> Result<Self> {
         Self::restore(id, &self.archive(), Some(at))
@@ -147,12 +153,14 @@ impl Table {
         let actions: Vec<Action> = parse(&view["legal_actions"])?;
         let duty = bot::duties(&position, s);
         view["session"] = json!(self.session);
+        view["default_rules"] = json!(Rules::default());
         view["events"] = json!(self.game.visible_events(Some(s), -1));
         view["needs_input"] = json!(Self::waits_for_player(&actions));
         view["duties"] = json!({"push":duty.push,"rain":duty.rain});
         view["peng_peng_all_wait"] = json!(
             !self.ended()
                 && position.openings(s) > 0
+                && position.rules.limits_all_wait(position.openings(s))
                 && shape::peng_peng_all_wait(
                     position.mapping().unwrap(),
                     position.hand.as_ref().unwrap(),

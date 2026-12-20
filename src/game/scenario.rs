@@ -7,6 +7,7 @@ use tiles::RED;
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Setup {
+    rules: Rules,
     indicator: Option<Tile>,
     dealer: Option<Seat>,
     actor: Option<Seat>,
@@ -33,7 +34,7 @@ fn setup(x: Setup) -> Result<Game> {
     let dealer = x.dealer.unwrap_or(Seat::A);
     let actor = x.actor.unwrap_or(dealer);
     let mut g = Game::create(
-        &json!({"game_id":"fixture","ruleset":RULESET,"dealer":dealer,"previous_jin_ding":x.previous_jin_ding,
+        &json!({"game_id":"fixture","ruleset":RULESET,"rules":x.rules,"dealer":dealer,"previous_jin_ding":x.previous_jin_ding,
         "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":"42"}}),
     )?;
     if x.deal {
@@ -246,6 +247,7 @@ pub(crate) fn run(params: &Value) -> Result<Value> {
     if let Some(ind) = params.get("next_indicator") {
         let end = g.outcome.as_ref().ok_or_else(|| invalid("尚未结束"))?;
         let next = setup(Setup {
+            rules: g.rules(),
             deal: true,
             dealer: Some(parse(&end["next_dealer"])?),
             previous_jin_ding: parse(&end["previous_jin_ding"])?,

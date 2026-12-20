@@ -1,4 +1,9 @@
-use crate::{model::*, shape::Shapes, tiles::Tile};
+use crate::{
+    model::*,
+    rules::*,
+    shape::Shapes,
+    tiles::{RED, Tile},
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -24,6 +29,7 @@ pub(crate) fn fraction(n: i32, d: i32) -> Value {
 pub(crate) struct Obligations {
     // 键为潜在清一色和牌者，值为未履行下雨义务的选手。
     pub missed: Seats<BTreeSet<Seat>>,
+    pub rain_done: BTreeSet<(Seat, Seat)>,
     pub tui_jin: BTreeSet<Seat>,
 }
 pub(crate) struct Evidence<'a> {
@@ -74,7 +80,7 @@ impl Fan {
             if p.lai == Some(t) {
                 self.add("lai", 2)
             } else {
-                self.add("pi", 1)
+                self.add("pi", if t == RED { 1 } else { p.rules.pi_fan.into() })
             }
         }
     }
@@ -84,10 +90,10 @@ pub(crate) fn fixed_fan(p: &Position, s: Seat) -> u32 {
     fan.fixed(p, s, false);
     fan.total
 }
-// M16 行牌中按公开信息计庄家 1 番，不推测硬和、来牌来源或和牌番种。
+// M16 行牌中按配置决定是否计庄家 1 番，不推测硬和、来牌来源或和牌番种。
 // 和牌结算时仍由 Fan::fixed 按大小和另行决定是否计庄家番。
 pub(crate) fn push_fan(p: &Position, s: Seat) -> u32 {
-    fixed_fan(p, s) + u32::from(p.dealer == Some(s))
+    fixed_fan(p, s) + u32::from(p.rules.tui_jin_dealer && p.dealer == Some(s))
 }
 
 pub(crate) fn push_obligation(p: &Position, s: Seat, held_pi: usize) -> bool {
@@ -171,8 +177,10 @@ pub(crate) fn judge(
     if shapes.legal.is_empty() {
         return no("INVALID_PAIR");
     }
+    // W18 抢杠仅在加杠者一笔计点炮，仍豁免过水、见字和。旧谱保留原自摸计法。
+    let legacy_rob = src.kind == Origin::QiangGang && p.replay_version == Some(1);
     let discard = src.kind == Origin::DianPao;
-    if discard && shapes.peng_peng_all_wait {
+    if discard && shapes.peng_peng_all_wait && p.rules.limits_all_wait(p.openings(w)) {
         return no("PENG_PENG_HU_SELF_DRAW_ONLY");
     }
     if discard && guo_shui == Some(GuoShui::Blocked) {
@@ -200,8 +208,7 @@ pub(crate) fn judge(
                 own.add(name, if i == 0 { 3 } else { 1 })
             }
         }
-        // 抢杠保留加杠者作为牌源和承包者，三笔都按自摸加番。
-        if !discard {
+        if p.rules.adds_zi_mo(src.kind) || legacy_rob {
             own.add("zi_mo", 1)
         }
         if shape.hard {
@@ -229,7 +236,7 @@ pub(crate) fn judge(
         for s in w.others() {
             let mut f = own.clone();
             f.fixed(p, s, small);
-            if discard && src.from == Some(s) {
+            if src.from == Some(s) && !legacy_rob {
                 f.add("dian_pao", 1)
             }
             let known = p.complete("singles", w)
@@ -316,10 +323,7 @@ pub(crate) fn judge(
                 }
                 if p.groups(w).len() == 4 && src.kind != Origin::QiangGang {
                     if let Some(ev) = evidence {
-                        if !ev.hands[&s]
-                            .iter()
-                            .all(|t| t.is_jiang() && !p.mapping().unwrap().special(*t))
-                        {
+                        if !p.rules.all_jiang(p.mapping().unwrap(), &ev.hands[&s], tile) {
                             charge(s, "cheng_bao", "quan_qiu_ren")
                         }
                     } else {
@@ -376,6 +380,53 @@ pub(crate) fn judge(
     selected
 }
 
+// 途中结算只按所选的癞子和未开口倍数计算，不产生跨副的和牌金顶。
+fn multiplier(p: &Position, w: Seat, s: Seat, gold: bool, interim: bool) -> i32 {
+    let mode = p.rules.interim_multiplier;
+    if interim && mode == InterimMultiplier::None {
+        return 1;
+    }
+    let prev = p.previous_jin_ding.flatten();
+    let extra = p.lai.is_some_and(|t| t.suit() == 3 || t.is_jiang())
+        || (!interim && gold && (prev == Some(w) || prev == Some(s)));
+    let bonus = if extra { 2 } else { 1 };
+    if interim && mode == InterimMultiplier::Lai {
+        return bonus;
+    }
+    let closed = |seat| {
+        if p.rules.closed_by_openings_only {
+            p.openings(seat) == 0
+        } else {
+            p.groups(seat).is_empty() && p.single(seat).is_empty()
+        }
+    };
+    let penalty = if w.others().into_iter().all(closed) {
+        4
+    } else if closed(s) {
+        2
+    } else {
+        1
+    };
+    if p.rules.stack_multipliers {
+        bonus * penalty
+    } else {
+        bonus.max(penalty)
+    }
+}
+
+pub(crate) fn interim(p: &Position, w: Seat, kind: &str) -> Value {
+    let mut payments = per_seat(|_| 0);
+    let mut lines = vec![];
+    for s in w.others() {
+        let factor = multiplier(p, w, s, true, true);
+        let amount = 100 * factor;
+        payments.insert(s, amount);
+        lines.push(json!({"seat":s,"base":fraction(100,1),"fan":null,"items":[],"amount":fraction(amount,1),"multiplier":factor}));
+    }
+    let delta = distribute(w, &payments, &BTreeSet::new());
+    json!({"kind":kind,"seat":w,"jin_ding":true,"lines":lines,"liability":[],"delta":delta})
+}
+
 fn settle(
     p: &Position,
     w: Seat,
@@ -384,23 +435,11 @@ fn settle(
     gold: bool,
     liabilities: Vec<(Seat, Value)>,
 ) -> Value {
-    let closed = |s: Seat| p.groups(s).is_empty() && p.single(s).is_empty();
-    let san_yang = w.others().into_iter().all(closed);
-    let prev = p.previous_jin_ding.flatten();
-    let double = p.lai.is_some_and(|t| t.suit() == 3 || t.is_jiang());
     let mut lines = Vec::new();
     let mut payments = per_seat(|_| 0);
     for (&s, f) in amounts {
         let base = if gold { 100 } else { base(f.total) };
-        let extra = double || (gold && (prev == Some(w) || prev == Some(s)));
-        let multiplier = if extra { 2 } else { 1 }
-            * if san_yang {
-                4
-            } else if closed(s) {
-                2
-            } else {
-                1
-            };
+        let multiplier = multiplier(p, w, s, gold, false);
         let amount = base * multiplier;
         payments.insert(s, amount);
         lines.push(json!({"seat":s,"items":f.items,"fan":if wind{None}else{Some(f.total)},"base":fraction(base,1),"multiplier":multiplier,"amount":fraction(amount,1)}))
@@ -465,6 +504,28 @@ mod tests {
         p.singles.get_mut(&C).unwrap().push(RED);
         assert!(!push_obligation(&p, C, 1));
     }
+    #[test]
+    fn closed_and_interim_multiplier_rules() {
+        let mut p = Position {
+            lai: Some(Tile(13)),
+            singles: Seats::from([(B, vec![RED])]),
+            ..Default::default()
+        };
+        let amount = |p: &Position| interim(p, A, "shi_gang")["delta"]["A"].clone();
+        assert_eq!(amount(&p), fraction(300, 1));
+        p.rules.interim_multiplier = InterimMultiplier::Lai;
+        assert_eq!(amount(&p), fraction(600, 1));
+        p.rules.interim_multiplier = InterimMultiplier::LaiAndClosed;
+        assert_eq!(amount(&p), fraction(1000, 1));
+        assert_eq!(multiplier(&p, A, C, false, false), 4);
+        p.rules.closed_by_openings_only = true;
+        assert_eq!(multiplier(&p, A, C, false, false), 8);
+        assert_eq!(amount(&p), fraction(2400, 1));
+        p.rules.stack_multipliers = false;
+        assert_eq!(multiplier(&p, A, C, false, false), 4);
+        assert_eq!(amount(&p), fraction(1200, 1));
+    }
+
     #[test]
     fn m13_m14_m17_multipliers() {
         let mut p = Position {

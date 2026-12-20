@@ -11,7 +11,9 @@ import {
   List,
   MousePointerClick,
   RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react'
+import { changes } from './Rules'
 import { Tile } from './Art'
 import {
   type Analysis,
@@ -48,7 +50,8 @@ function Seed({ t }: { t: Table }) {
     </div>
   )
 }
-function Information({ t, restart }: { t: Table; restart: () => void }) {
+function Information({ t, restart, showRules }: { t: Table; restart: () => void; showRules: () => void }) {
+  const count = changes(t)
   const p = t.position
   return (
     <section className="panel info">
@@ -58,6 +61,14 @@ function Information({ t, restart }: { t: Table; restart: () => void }) {
           <Bot />
           {t.session.config.policy === 'basic' ? '基础随机' : '完全随机'}
         </span>
+        <button
+          className={count ? 'icon custom-rules' : 'icon'}
+          aria-label="本副规则"
+          title={count ? '本副规则，已改 ' + count + ' 项' : '本副规则'}
+          onClick={showRules}
+        >
+          <SlidersHorizontal />
+        </button>
         <button className="icon" title="相同种子重开，保留原牌谱" aria-label="同种重开" onClick={restart}>
           <RotateCcw />
         </button>
@@ -281,13 +292,26 @@ type Props = {
   at: number
   jump: (at: number, full?: boolean) => void
   exit: () => void
+  showRules: () => void
   branch: (at: number) => void
 }
-export function Sidebar({ t, live, selected, reviewing, full, loading, jump, exit, branch, at }: Props) {
+export function Sidebar({
+  t,
+  live,
+  selected,
+  reviewing,
+  full,
+  loading,
+  jump,
+  exit,
+  branch,
+  at,
+  showRules,
+}: Props) {
   const [study, setStudy] = useState(false)
   return (
     <aside>
-      <Information t={t} restart={() => branch(0)} />
+      <Information t={t} showRules={showRules} restart={() => branch(0)} />
       {reviewing && (
         <section className="panel review">
           <div className="row">
