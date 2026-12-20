@@ -28,6 +28,9 @@ pub(crate) struct Game {
     events: Vec<Value>,
     entries: Vec<Value>,
     outcome: Option<Value>,
+    // 只缓存引擎最终选中的和法，供牌桌解释结算，不改变牌谱事件。
+    #[cfg(feature = "web")]
+    pub(crate) winning_shape: Option<Value>,
     obligations: Obligations,
     paid: bool,
 }
@@ -73,11 +76,16 @@ impl Game {
         for h in hands.values_mut() {
             h.sort()
         }
+        // 四家拿齐 53 张后，下一张立即亮出。庄家按正常行牌规则行动。
+        let map = Mapping::new(wall[53]);
         let board = Position {
             ruleset: RULESET.into(),
             viewer: "public".into(),
             dealer: Some(dealer),
             previous_jin_ding: Some(prev),
+            indicator: Some(map.indicator),
+            pi: Some(map.pi.to_vec()),
+            lai: Some(map.lai),
             melds: per_seat(|_| vec![]),
             singles: per_seat(|_| vec![]),
             rivers: per_seat(|_| vec![]),
@@ -88,21 +96,24 @@ impl Game {
             rev: 0,
             initial,
             wall: wall[54..].to_vec().into(),
-            map: Mapping::new(wall[53]),
+            map,
             board,
             hands,
             drawn: None,
-            phase: Phase::Opening,
+            phase: Phase::Turn,
             actor: Some(dealer),
             sea: 0,
             steps: vec![],
             events: vec![],
             entries: vec![],
             outcome: None,
+            #[cfg(feature = "web")]
+            winning_shape: None,
             obligations: Obligations::default(),
             paid: false,
         };
-        g.emit(json!({"type":"started","dealer":dealer,"dice":g.initial["dice"],"wall_left":82,"private":g.hands}));
+        g.emit(json!({"type":"started","dealer":dealer,"dice":g.initial["dice"],"wall_left":g.wall.len(),"private":g.hands}));
+        g.emit(json!({"type":"indicator","indicator":map.indicator,"pi":map.pi,"lai":map.lai}));
         Ok(g)
     }
     fn emit(&mut self, mut e: Value) {
@@ -124,7 +135,10 @@ impl Game {
             r["outcome"] = x.clone()
         }
         if self.rev == 0 {
-            r["wall_left"] = json!(self.wall.len())
+            r["wall_left"] = json!(self.wall.len());
+            r["indicator"] = json!(self.map.indicator);
+            r["pi"] = json!(self.map.pi);
+            r["lai"] = json!(self.map.lai);
         }
         r
     }
@@ -267,19 +281,6 @@ impl Game {
         if self.actor != Some(s) {
             return moves;
         }
-        if self.phase == Phase::OpeningChoice {
-            let tile = self.board.pending.unwrap().tile;
-            return vec![
-                DanGang {
-                    tile,
-                    replace: false,
-                },
-                DanGang {
-                    tile,
-                    replace: true,
-                },
-            ];
-        }
         if self.hu(s, false).is_some() {
             moves.push(Hu)
         }
@@ -288,10 +289,6 @@ impl Game {
             return moves;
         }
         for tile in hand.iter().copied().collect::<BTreeSet<_>>() {
-            if self.phase == Phase::Opening {
-                moves.push(Discard { tile });
-                continue;
-            }
             if self.map.special(tile) {
                 // 出牌时始终可打特殊牌不补。推金和下雨责任在行动后单独结算。
                 moves.push(DanGang {
@@ -424,6 +421,13 @@ impl Game {
             let (t, src) = self.source().unwrap();
             source = Some(src);
             let j = self.hu(w, true).expect("已通过和牌检查");
+            #[cfg(feature = "web")]
+            {
+                self.winning_shape = Some(json!({
+                    "tile":t, "size":j.full["size"], "hard":j.full["hard"],
+                    "patterns":j.full["patterns"], "replacements":j.full["replacements"],
+                }));
+            }
             let entry = j.full["settlement"].clone();
             debug_assert!(entry.is_object());
             if entry["jin_ding"] == true {
@@ -463,33 +467,17 @@ impl Game {
         self.drawn = None;
         match a {
             Discard { tile } => {
-                if self.phase == Phase::Turn {
-                    self.check_push(s, tile, false);
-                }
+                self.check_push(s, tile, false);
                 take(self.hands.get_mut(&s).unwrap(), tile);
                 self.board.pending = Some(Pending { from: s, tile });
-                if self.phase == Phase::Opening {
-                    self.board.indicator = Some(self.map.indicator);
-                    self.board.lai = Some(self.map.lai);
-                    self.board.pi = Some(self.map.pi.to_vec());
-                    self.emit(json!({"type":"indicator","indicator":self.map.indicator,"pi":self.map.pi,"lai":self.map.lai}));
-                    if self.map.special(tile) {
-                        self.phase = Phase::OpeningChoice;
-                        return;
-                    }
-                }
                 self.check_rain(s, tile);
                 self.emit(json!({"type":"discard","seat":s,"tile":tile}));
                 self.phase = Phase::Claim;
                 self.actor = None
             }
             DanGang { tile, replace } => {
-                if self.phase == Phase::OpeningChoice {
-                    self.board.pending = None
-                } else {
-                    self.check_push(s, tile, replace);
-                    take(self.hands.get_mut(&s).unwrap(), tile)
-                }
+                self.check_push(s, tile, replace);
+                take(self.hands.get_mut(&s).unwrap(), tile);
                 self.board.singles.get_mut(&s).unwrap().push(tile);
                 self.emit(json!({"type":"dan_gang","seat":s,"tile":tile,"replace":replace}));
                 self.interim(s);

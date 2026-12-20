@@ -153,10 +153,9 @@ fn check_melds(p: &Position) -> Value {
 }
 fn sizes(p: &Position) -> Value {
     let mut total = p.wall_left.unwrap_or_default()
-        + usize::from(p.indicator.is_some() || p.phase == Some(Phase::Opening))
+        + usize::from(p.indicator.is_some())
         + usize::from(p.pending.is_some());
-    let mut complete =
-        p.wall_left.is_some() && (p.indicator.is_some() || p.phase == Some(Phase::Opening));
+    let mut complete = p.wall_left.is_some() && p.indicator.is_some();
     if let Some(d) = p.drawn
         && p.hand.as_ref().is_some_and(|h| !h.contains(&d.tile))
         && !p.partial.iter().any(|v| v == "hand")
@@ -182,8 +181,8 @@ fn sizes(p: &Position) -> Value {
             && let Some(n) = size
         {
             let expected = match p.phase {
-                Some(Phase::Claim | Phase::Rob | Phase::OpeningChoice | Phase::Waiting) => Some(13),
-                Some(Phase::Opening | Phase::Turn) => p.actor.map(|a| if a == s { 14 } else { 13 }),
+                Some(Phase::Claim | Phase::Rob | Phase::Waiting) => Some(13),
+                Some(Phase::Turn) => p.actor.map(|a| if a == s { 14 } else { 13 }),
                 _ => None,
             };
             if expected.is_some_and(|e| n + 3 * p.groups(s).len() != e) {

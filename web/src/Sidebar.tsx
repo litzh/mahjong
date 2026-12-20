@@ -1,0 +1,362 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Bot,
+  ChartNoAxesColumn,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Dices,
+  History,
+  List,
+  MousePointerClick,
+  RotateCcw,
+} from 'lucide-react'
+import { Tile } from './Art'
+import {
+  type Analysis,
+  type GameEvent,
+  type Judgment,
+  type Table,
+  api,
+  handFor,
+  names,
+  seats,
+  tileName,
+  wind,
+} from './model'
+
+function Seed({ t }: { t: Table }) {
+  const [copied, set] = useState(false)
+  const { seed, bot_seed } = t.session.config
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(seed)
+      set(true)
+      setTimeout(() => set(false), 1300)
+    } catch {
+      window.prompt('复制牌墙种子', seed)
+    }
+  }
+  return (
+    <div className="seed">
+      <span>牌墙种子</span>
+      <code title={seed + '\n机器人种子 ' + bot_seed}>{seed}</code>
+      <button className="icon" aria-label="复制牌墙种子" title="复制牌墙种子" onClick={copy}>
+        {copied ? <Check /> : <Copy />}
+      </button>
+    </div>
+  )
+}
+function Information({ t, restart }: { t: Table; restart: () => void }) {
+  const p = t.position
+  return (
+    <section className="panel info">
+      <div className="row">
+        <h2>第 {t.session.round} 副</h2>
+        <span className="policy">
+          <Bot />
+          {t.session.config.policy === 'basic' ? '基础随机' : '完全随机'}
+        </span>
+        <button className="icon" title="相同种子重开，保留原牌谱" aria-label="同种重开" onClick={restart}>
+          <RotateCcw />
+        </button>
+      </div>
+      <div className="mapping">
+        <div>
+          指示牌
+          <span>
+            <Tile code={p.indicator} />
+          </span>
+        </div>
+        <div>
+          皮子
+          <span>
+            {p.pi.map((c, i) => (
+              <Tile key={i} code={c} />
+            ))}
+          </span>
+        </div>
+        <div>
+          癞子
+          <span>
+            <Tile code={p.lai} />
+          </span>
+        </div>
+      </div>
+      <Seed t={t} />
+    </section>
+  )
+}
+const descriptions: Record<string, string> = {
+  indicator: '翻开指示牌',
+  discard: '打出',
+  draw: '摸牌',
+  jia_gang_pending: '申请加杠',
+  ended: '本副结束',
+}
+function eventLine(e: GameEvent, t: Table) {
+  if (e.type === 'started')
+    return (
+      <>
+        {wind(e.dealer!)}家坐庄{' '}
+        <span className="dice">
+          <Dices size={17} />
+          {e.dice?.join(' + ')}
+        </span>
+      </>
+    )
+  if (e.entry) return wind(e.entry.seat) + '家' + names[e.entry.kind] + (e.entry.jin_ding ? ' · 金顶' : '')
+  if (e.type === 'ended' && t.outcome)
+    return t.outcome.winner ? wind(t.outcome.winner) + '家和牌 · ' + names[t.outcome.source!.type] : '荒庄'
+  const tile = e.tile ?? e.indicator ?? e.meld?.take ?? e.meld?.tiles?.[0]
+  const msg =
+    e.type === 'dan_gang'
+      ? e.replace
+        ? '杠并补牌'
+        : '打出不补'
+      : e.source === 'replacement'
+        ? '补牌'
+        : e.meld
+          ? names[e.meld.type]
+          : descriptions[e.type]
+  return (
+    <>
+      {e.seat && (
+        <b className={e.seat === t.session.config.human ? 'you' : ''}>
+          {wind(e.seat)}
+          {e.seat === t.session.config.human ? ' · 我' : '家'}
+        </b>
+      )}
+      {msg}
+      {tile && (
+        <>
+          <Tile code={tile} />
+          {tileName(tile)}
+        </>
+      )}
+    </>
+  )
+}
+function Log({ t, jump }: { t: Table; jump: (at: number) => void }) {
+  const el = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (el.current) el.current.scrollTop = el.current.scrollHeight
+  }, [t])
+  return (
+    <div className="scroll log" ref={el}>
+      {t.events.map(
+        (e, i) =>
+          e.type !== 'window_closed' && (
+            <button key={i} title="查看此步" onClick={() => jump(e.rev)}>
+              <code>{String(e.rev).padStart(2, '0')}</code>
+              {eventLine(e, t)}
+              <ChevronRight size={14} />
+            </button>
+          ),
+      )}
+      {t.rev === 0 && <div className="waiting">红中始终是皮子</div>}
+    </div>
+  )
+}
+
+function verdict(j: Judgment) {
+  if (j.can_hu) {
+    const fan = seats.filter((s) => j.fan_by_seat?.[s] != null).map((s) => wind(s) + j.fan_by_seat![s] + '番')
+    return ['可和牌', ...fan].join(' ')
+  }
+  if (j.can_hu === null) return '信息不足'
+  return (
+    j.reasons
+      ?.map((r) =>
+        r.code === 'INSUFFICIENT_FAN' && r.seat
+          ? wind(r.seat) + '家仅 ' + r.fan + ' 番'
+          : (names[r.code] ?? r.code),
+      )
+      .join('、') || '不能和牌'
+  )
+}
+function Study({ t, selected }: { t: Table; selected: number }) {
+  const [data, setData] = useState<Analysis | null>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    setData(undefined)
+    setError('')
+    api<Analysis | null>('analyze', { id: t.game_id, at: t.rev })
+      .then((r) => {
+        if (active) setData(r)
+      })
+      .catch((e) => {
+        if (active) setError(e.message)
+      })
+    return () => {
+      active = false
+    }
+  }, [t])
+  const code = handFor(t)[selected]
+  const opts = data?.options
+  const waits = opts?.find((o) => o.action.tile === code)?.waits ?? data?.waits
+  return (
+    <div className="scroll study">
+      <h3>
+        公开番数 <small>不含庄家、硬和和来牌</small>
+      </h3>
+      <div className="public">
+        {seats.map((s) => (
+          <div key={s}>
+            {wind(s)} <b>{t.fixed[s]} 番</b>
+          </div>
+        ))}
+      </div>
+      {error ? (
+        <p>{error}</p>
+      ) : data === undefined ? (
+        <p>计算中…</p>
+      ) : data === null ? (
+        <p>可回到任意行牌步骤查看分析。</p>
+      ) : (
+        <>
+          {data.current && <p>当前来牌 · {verdict(data.current)}</p>}
+          {(waits || opts) && (
+            <>
+              <h3>{opts && code ? '打出 ' + tileName(code) + ' 后' : '听牌分析'}</h3>
+              {waits ? (
+                waits.length ? (
+                  waits.map((w) => (
+                    <div className="wait" key={w.tile}>
+                      <Tile code={w.tile} />
+                      <b>未见 {w.unseen}</b>
+                      <span>
+                        {w.by_source.map((j) => (
+                          <span
+                            key={j.source.from ?? 'self'}
+                            title={verdict(j)}
+                            className={j.can_hu ? 'ok' : ''}
+                          >
+                            {j.source.from ? wind(j.source.from) : '摸'}
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p>暂无成牌组合</p>
+                )
+              ) : (
+                <p>选一张手牌查看打出后的听牌情况。</p>
+              )}
+              {!!waits?.length && <p>绿色为可和来源，悬停查看原因。</p>}
+            </>
+          )}
+          <h3>
+            未见牌 <small>含他家暗牌</small>
+          </h3>
+          {['w', 'b', 't', 'z'].map((suit) => (
+            <div className="counts" key={suit}>
+              {Array.from({ length: suit === 'z' ? 7 : 9 }, (_, i) => {
+                const c = i + 1 + suit
+                return (
+                  <div key={c} className={data.counts[c].unseen ? '' : 'zero'}>
+                    <Tile code={c} />
+                    {data.counts[c].unseen}
+                  </div>
+                )
+              })}
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  )
+}
+
+type Props = {
+  t: Table
+  live: Table
+  selected: number
+  reviewing: boolean
+  full: boolean
+  loading: boolean
+  at: number
+  jump: (at: number, full?: boolean) => void
+  exit: () => void
+  branch: (at: number) => void
+}
+export function Sidebar({ t, live, selected, reviewing, full, loading, jump, exit, branch, at }: Props) {
+  const [study, setStudy] = useState(false)
+  return (
+    <aside>
+      <Information t={t} restart={() => branch(0)} />
+      {reviewing && (
+        <section className="panel review">
+          <div className="row">
+            <h2>复盘</h2>
+            {live.outcome && (
+              <label>
+                <input type="checkbox" checked={full} onChange={() => jump(t.rev, !full)} />
+                全知视角
+              </label>
+            )}
+            <button onClick={exit}>返回牌桌</button>
+          </div>
+          <div className="row">
+            <button
+              className="icon"
+              title="上一步"
+              disabled={!t.rev || loading}
+              onClick={() => jump(t.rev - 1)}
+            >
+              <ChevronLeft />
+            </button>
+            <input
+              type="range"
+              aria-label="复盘进度"
+              min={0}
+              max={live.rev}
+              value={at}
+              onChange={(e) => jump(+e.target.value)}
+            />
+            <button
+              className="icon"
+              title="下一步"
+              disabled={t.rev >= live.rev || loading}
+              onClick={() => jump(t.rev + 1)}
+            >
+              <ChevronRight />
+            </button>
+            <code>
+              {at}/{live.rev}
+            </code>
+          </div>
+          <button className="soft" disabled={loading || !!t.outcome} onClick={() => branch(t.rev)}>
+            从这里改打
+          </button>
+        </section>
+      )}
+      <section className="panel activity">
+        <div className="tabs">
+          <button className={!study ? 'chosen' : ''} onClick={() => setStudy(false)}>
+            <List />
+            牌局记录
+          </button>
+          <button className={study ? 'chosen' : ''} onClick={() => setStudy(true)}>
+            <ChartNoAxesColumn />
+            算牌辅助
+          </button>
+        </div>
+        {study ? <Study t={t} selected={selected} /> : <Log t={t} jump={jump} />}
+        {!reviewing && (
+          <footer>
+            <MousePointerClick size={16} />
+            {study ? '仅按本人可见信息分析' : '单击选牌，再次点击打出'}
+            <button disabled={!live.rev} onClick={() => jump(live.rev)}>
+              <History />
+              复盘
+            </button>
+          </footer>
+        )}
+      </section>
+    </aside>
+  )
+}

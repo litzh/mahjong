@@ -107,11 +107,13 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `seeded` | `seed`、`shuffle` | 固定种子。种子使用无前导零的十进制字符串，含 `"0"`，范围为无符号 256 位，避免 JSON 数值精度丢失 |
 | `wall` | `wall`、`dice` | 136 张逻辑牌序，每种正好 4 张。骰子为两个 1 至 6 的整数，记录开牌信息，不再切牌 |
 
+发完 53 张起始手牌（庄家 14 张，闲家各 13 张）后立即亮出第 54 张牌。`game.create` 在 `rev=0` 返回 `indicator,pi,lai`，四家及公开视角同时可见。此时庄家直接进入 `turn`，无需先出牌或额外摸牌。
+
 **一条固定种子请求**。响应不回传种子。
 
 ```jsonl
 {"v":1,"id":"s1","method":"game.create","params":{"game_id":"experiment-42","ruleset":"wuhan-2025-v0.4","dealer":"A","setup":{"kind":"seeded","seed":"42","shuffle":"chacha20-fy-v1"}}}
-{"v":1,"id":"s1","result":{"game_id":"experiment-42","rev":0,"phase":"opening","actor":"A","wall_left":82}}
+{"v":1,"id":"s1","result":{"game_id":"experiment-42","rev":0,"phase":"turn","actor":"A","wall_left":82,"indicator":"7z","pi":["5z","6z","7z"],"lai":"1z"}}
 ```
 
 ### 3.1 复现约定
@@ -127,7 +129,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | 0–47 | 每轮各家依序取 4 张，共 3 轮 |
 | 48、52 | 庄家再取两张 |
 | 49、50、51 | 下家、对家、上家各取一张 |
-| 53 | 预留指示牌，庄家首打前不可见 |
+| 53 | 癞子指示牌，发完起始手牌立即公开，单独计入已见牌 |
 | 54–135 | 余 82 张。正常摸牌从 54 递增，补牌从 135 递减，海底按 E01–E06 停止 |
 
 ### 3.2 读取局面和事件
@@ -141,7 +143,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | 主要事件 `type` | 附带信息 |
 | --- | --- |
 | `started` | `dealer,dice,wall_left`，座位视角另有自己的 `hand` |
-| `indicator` | `indicator,pi,lai`，只在首打锁定后产生 |
+| `indicator` | `indicator,pi,lai`，紧随 `started`，同为 `rev=0`，每副只产生一次 |
 | `draw` | `seat,source,wall_left`，来源为 `normal`、`replacement`、`hai_di`，仅本人另见 `tile` |
 | `discard`、`jia_gang_pending` | `seat,tile`，后者暂未升级原碰 |
 | `meld`、`dan_gang` | `seat,meld` 或 `seat,tile,replace`。加杠更新原碰，暗杠按视角隐藏牌面 |
@@ -154,8 +156,8 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 | 动作 | 额外字段 | 可用阶段及含义 |
 | --- | --- | --- |
-| `discard` | `tile` | `opening` 锁定首打，或 `turn` 打普通牌。映射已知时特殊牌必须用 `dan_gang` |
-| `dan_gang` | `tile,replace` | `turn` 或 `opening_choice`。红中、皮子、癞子单张杠。`replace` 必须为布尔值，否表示不补、结束回合。首打仅允许操作已锁定的牌。出牌时始终可选 `replace:false`，包括推金和下雨期间。E02 墙余 13 张时只能传 `false`，即使还有普通牌也可打特殊牌 |
+| `discard` | `tile` | `turn` 打普通牌，包括庄家首打。特殊牌用 `dan_gang` |
+| `dan_gang` | `tile,replace` | `turn`。红中、皮子、癞子单张杠。`replace` 必须为布尔值，否表示不补、结束回合。出牌时始终可选 `replace:false`，包括推金和下雨期间。E02 墙余 13 张时只能传 `false`，即使还有普通牌也可打特殊牌 |
 | `an_gang` | `tile` | `turn`，四张同牌暗杠 |
 | `jia_gang` | `tile` | `turn`，对原碰发起加杠，先进入 `rob` |
 | `chi` | `use` | `claim`，手中取出两张牌，按升序传，如 `["2w","3w"]`，不含桌上来牌 |
@@ -163,7 +165,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `hu` | 无 | `turn`、`hai_di` 自摸和，或 `claim`、`rob` 报和 |
 | `pass` | 无 | `claim`、`rob` 放弃本次响应，或 `hai_di` 放弃本次自摸和 |
 
-`game.act` 提交 `game_id,expect_rev,seat,action`，用于当前一名行牌人。单张杠不补也照常计番，无人可认领。不补后由下家摸牌。动作成功仍须另查下雨和推金责任。首打特殊牌暂按[设计稿第 7 节](引擎设计.md)处理。
+`game.act` 提交 `game_id,expect_rev,seat,action`，用于当前一名行牌人。单张杠不补也照常计番，无人可认领。不补后由下家摸牌。动作成功仍须另查下雨和推金责任。庄家起手即可执行 `an_gang` 或 `dan_gang`，后者一次提交牌张和补牌选择。
 
 `game.resolve` 提交 `game_id,expect_rev,responses`，用于 `claim`、`rob`。键必须恰好为来源以外的三个座位，值各为一个动作。可选 `timed_out` 列出上层超时判过的座位，其动作须为 `pass`。缺席位、错版本、格式错误整批拒绝。格式正确但资格不符的响应视作过，结果中 `rejected` 按座位列出原因，限上层分别转告本人。按 W01–W14 裁决，不按键顺序裁决。
 
@@ -171,7 +173,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 ```jsonl
 {"v":1,"id":"g1","method":"game.create","params":{"game_id":"table-1","ruleset":"wuhan-2025-v0.4","dealer":"A","setup":{"kind":"random"}}}
-{"v":1,"id":"g1","result":{"game_id":"table-1","rev":0,"phase":"opening","actor":"A","wall_left":82}}
+{"v":1,"id":"g1","result":{"game_id":"table-1","rev":0,"phase":"turn","actor":"A","wall_left":82,"indicator":"4b","pi":["3b","4b","5z"],"lai":"5b"}}
 {"v":1,"id":"g2","method":"game.act","params":{"game_id":"table-1","expect_rev":0,"seat":"A","action":{"type":"discard","tile":"4t"}}}
 {"v":1,"id":"g2","result":{"game_id":"table-1","rev":1,"phase":"claim","pending":{"from":"A","tile":"4t"}}}
 {"v":1,"id":"g3","method":"game.resolve","params":{"game_id":"table-1","expect_rev":1,"responses":{"D":{"type":"pass"},"B":{"type":"chi","use":["2t","3t"]},"C":{"type":"peng"}}}}
@@ -191,14 +193,14 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `ruleset`、`viewer` | 必填。规则版本和视角，后者为 `public` 或座位。公开视角不能提交私有手牌 |
 | `dealer?`、`previous_jin_ding?` | 庄位、上副金顶和牌者。后者省略表示未知，显式 `null` 表示确认没有 |
 | `phase?`、`actor?` | 取设计稿第 3.2 节阶段值。离线另可用 `waiting` 表示等待一张来牌的假设局面。唯一行牌人用 `actor` |
-| `indicator?`、`pi?`、`lai?` | 亮牌前省略。录入时给出指示牌即可。另传映射时必须与推导一致 |
+| `indicator?`、`pi?`、`lai?` | 完整对局从第 0 步起提供这三项。离线录入时给出指示牌即可。另传映射时必须与推导一致 |
 | `wall_left?`、`hand_sizes?` | 剩余墙牌数、各家当前手牌张数。都只计实牌，不含指示牌、已成的牌组、单张杠及待决牌 |
 | `hand?` | 本人当前手内的实牌数组，已摸入的牌也在内。缺失时不自动填牌。部分手牌可用于计数，不能当作完整手牌拆牌 |
 | `drawn?` | 本人刚摸入的 `{tile,source}`，来源同 `draw` 事件。这张牌已含在 `hand` 中，不重复计数 |
 | `melds?` | 按座位列出的普通牌组数组。每家按原成组顺序，加杠沿用原碰的位置和来源 |
 | `singles?` | 按座位记录已杠出的红中、皮子、癞子牌码数组，重复几次就写几张。补牌与否由历史事件表达 |
 | `rivers?` | 按座位列出响应结束后无人认领的普通舍牌，保持顺序。已取走的牌只放在牌组里 |
-| `pending?` | `{from,tile}`，只在首打选择、舍牌响应、加杠响应中出现。待决牌单列，尚不计入舍牌区、手牌或原碰 |
+| `pending?` | `{from,tile}`，只在舍牌响应、加杠响应中出现。待决牌单列，尚不计入舍牌区、手牌或原碰 |
 | `opened?` | 按座位列出是否已开口，值为布尔值。能确认已有一组开口时，即使牌组记录不全也可填 `true` |
 | `open_meld_count?` | 按座位列出已知的确切开口组数。组数未知的座位省略，不能填 0 代替未知 |
 | `partial?` | 不完整列表的路径数组，例如 `["hand","rivers.B"]`。不在列表且明确给出的数组视为该项完整 |
@@ -326,7 +328,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 
 - `replay.export` 传 `game_id,viewer`。普通视角返回 `{record}`，其中仅有 `replay_version,ruleset,viewer,events`。允许全量导出时可用 `viewer:"full"`。只有完整记录可以还原或分支。
 - 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。`initial` 保存 `dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，移除原 `game_id,expect_rev`。查询、错误请求不入谱。
-- `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在首打前。原记录不变，加载失败不留下半副牌。
+- `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在指示牌已公开、庄家尚未行动的局面。原记录不变，加载失败不留下半副牌。
 - 公开或座位记录可以交给 `validate.history`。读到历史中的私有缺口时保留未知。向线上玩家输出研究结果时，必须从**当时**的视角重新求值。
 
 ### 8.2 用例

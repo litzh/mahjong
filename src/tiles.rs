@@ -142,6 +142,12 @@ pub(crate) fn choose(seed: &str, stream: u64, len: usize) -> Result<Option<usize
     rng.set_stream(stream);
     Ok((len != 0).then(|| uniform(&mut rng, len)))
 }
+#[cfg(feature = "web")]
+pub(crate) fn derive_seed(seed: &str, stream: u64) -> Result<String> {
+    let mut rng = ChaCha20Rng::from_seed(key(seed)?);
+    rng.set_stream(stream);
+    Ok(rng.next_u64().to_string())
+}
 pub fn seeded(seed: &str) -> Result<([u8; 2], Vec<Tile>)> {
     let mut rng = ChaCha20Rng::from_seed(key(seed)?);
     let dice = std::array::from_fn(|_| uniform(&mut rng, 6) as u8 + 1);

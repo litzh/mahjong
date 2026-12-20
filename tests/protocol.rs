@@ -354,7 +354,32 @@ fn partial_info_and_discard_counts() {
 #[test]
 fn privacy_and_replay() {
     let mut g = Engine::play();
-    call(&mut g, "new", "game.create", create(seed(42), "A"));
+    let created = call(&mut g, "new", "game.create", create(seed(42), "A"));
+    assert_eq!(created["rev"], 0);
+    assert_eq!(created["phase"], "turn");
+    assert_eq!(created["indicator"], "7z");
+    assert_eq!(created["pi"], json!(["5z", "6z", "7z"]));
+    assert_eq!(created["lai"], "1z");
+    for who in ["public", "A", "B", "C", "D"] {
+        let v = view(&mut g, who);
+        for key in ["indicator", "pi", "lai", "phase", "actor", "wall_left"] {
+            assert_eq!(v["position"][key], created[key]);
+        }
+        assert!(v["position"].get("pending").is_none());
+        assert!(v["position"].get("drawn").is_none());
+        let log = call(
+            &mut g,
+            "initial",
+            "game.events",
+            json!({"game_id":"g","viewer":who,"after_rev":-1}),
+        );
+        assert_eq!(log["events"].as_array().unwrap().len(), 2);
+        assert_eq!(log["events"][0]["type"], "started");
+        assert_eq!(
+            log["events"][1],
+            json!({"type":"indicator","rev":0,"indicator":"7z","pi":["5z","6z","7z"],"lai":"1z"})
+        );
+    }
     assert_eq!(
         query(
             &mut g,
@@ -365,9 +390,7 @@ fn privacy_and_replay() {
         "FORBIDDEN"
     );
     let public = view(&mut g, "public");
-    assert!(
-        public["position"].get("hand").is_none() && public["position"].get("indicator").is_none()
-    );
+    assert!(public["position"].get("hand").is_none());
     assert!(public.get("legal_actions").is_none());
     let a = view(&mut g, "A");
     assert_eq!(a["position"]["hand"].as_array().unwrap().len(), 14);
@@ -388,6 +411,10 @@ fn privacy_and_replay() {
             json!({"game_id":"g","viewer":viewer,"after_rev":-1}),
         );
         let events = data["events"].as_array().unwrap();
+        assert_eq!(
+            events.iter().filter(|e| e["type"] == "indicator").count(),
+            1
+        );
         assert_eq!(events[0].get("hand").is_some(), viewer != "public");
         assert_eq!(events.last().unwrap().get("tile").is_some(), viewer == "B");
         assert!(!data.to_string().contains("private"));
@@ -593,6 +620,14 @@ fn random_games_preserve_tiles_scores_and_replay() {
             "replay.load",
             json!({"game_id":"g","record":record["record"]}),
         );
+        // 点炮或抢杠结束时，最后一次 resolve 的裁决只随该次写入返回。
+        if let Some(chosen) = summary.get("chosen") {
+            assert_eq!(chosen["action"]["type"], "hu");
+            assert_eq!(chosen["seat"], summary["outcome"]["winner"]);
+            assert_eq!(summary["rejected"], json!({}));
+            summary.as_object_mut().unwrap().remove("chosen");
+            summary.as_object_mut().unwrap().remove("rejected");
+        }
         assert_eq!(result, summary);
         assert_eq!(view(&mut replay, "public"), end);
     }
@@ -633,6 +668,34 @@ fn an_gang_is_concealed_and_does_not_open() {
 }
 
 #[test]
+fn dealer_can_conceal_a_kong_immediately_after_the_deal() {
+    let mut g = Engine::play();
+    let fixed = wall(&[
+        (0, "6w"),
+        (1, "6w"),
+        (2, "6w"),
+        (3, "6w"),
+        (53, "4b"),
+        (135, "3t"),
+    ]);
+    call(&mut g, "new", "game.create", create(fixed, "C"));
+    act(&mut g, 0, "C", json!({"type":"an_gang","tile":"6w"}));
+    let v = view(&mut g, "C");
+    assert_eq!(
+        v["position"]["drawn"],
+        json!({"tile":"3t","source":"replacement"})
+    );
+    assert_eq!(v["position"]["wall_left"], 81);
+    assert_eq!(v["position"]["indicator"], "4b");
+    assert_eq!(v["position"]["actor"], "C");
+    assert!(
+        view(&mut g, "public")["position"]["melds"]["C"][0]
+            .get("tiles")
+            .is_none()
+    );
+}
+
+#[test]
 fn special_first_discard_and_seven_pi() {
     let mut g = Engine::play();
     let mut fixed = vec![
@@ -647,17 +710,20 @@ fn special_first_discard_and_seven_pi() {
     ];
     fixed.push((19, "4b"));
     call(&mut g, "new", "game.create", create(wall(&fixed), "A"));
-    assert_eq!(
-        act(&mut g, 0, "A", json!({"type":"discard","tile":"5z"}))["phase"],
-        "opening_choice"
+    let invalid = query(
+        &mut g,
+        "wrong",
+        "game.act",
+        json!({"game_id":"g","expect_rev":0,"seat":"A","action":{"type":"discard","tile":"5z"}}),
     );
+    assert_eq!(invalid["error"]["code"], "ILLEGAL_ACTION");
     for (i, t) in ["5z", "3b", "3b", "3b", "3b", "4b", "4b", "4b"]
         .into_iter()
         .enumerate()
     {
         act(
             &mut g,
-            i + 1,
+            i,
             "A",
             json!({"type":"dan_gang","tile":t,"replace":i<7}),
         );

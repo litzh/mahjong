@@ -6,6 +6,8 @@ pub mod model;
 mod protocol;
 mod score;
 mod shape;
+#[cfg(feature = "web")]
+pub mod table;
 pub mod tiles;
 mod validation;
 pub use protocol::Engine;

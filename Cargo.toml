@@ -2,9 +2,21 @@
 name = "wuhan-mahjong"
 version = "0.1.0"
 edition = "2024"
+default-run = "wuhan-mahjong"
+
+[[bin]]
+name = "mahjong-web"
+path = "src/bin/web/main.rs"
+required-features = ["web"]
+
+[features]
+web = ["dep:axum", "dep:tokio", "dep:tower-http"]
 
 [dependencies]
 rand_chacha = "0.3"
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+axum = { version = "0.8", optional = true }
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","fs"], optional = true }
+tower-http = { version = "0.6", features = ["fs"], optional = true }

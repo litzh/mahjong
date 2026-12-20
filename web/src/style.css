@@ -1,0 +1,252 @@
+@import './board.css';
+@import './panels.css';
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color-scheme: dark;
+  color: #eeede4;
+  background: #101a1b;
+  --muted: #9aaead;
+  --line: #ffffff19;
+  --gold: #efc780;
+  --serif: 'Kaiti SC', STKaiti, KaiTi, 'Songti SC', SimSun, serif;
+  font-size: 14px;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+button,
+.speed,
+.drop {
+  border: none;
+  background: none;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+  padding: 0;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    filter 0.15s,
+    transform 0.16s;
+}
+button:disabled {
+  cursor: default;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+.drop:focus-within {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+button:not(:disabled):hover,
+.speed:hover {
+  color: var(--gold);
+}
+button.gold,
+button.soft,
+button.pass {
+  font-weight: 600;
+  padding: 0 17px;
+  height: 39px;
+}
+button.gold,
+button.gold:not(:disabled):hover {
+  color: #282215;
+  background: linear-gradient(170deg, #fbe0a2 8%, #edc57e 62%, #e1b46b);
+  box-shadow:
+    inset 0 1px #fff0be,
+    0 2px 4px #040a0e38;
+}
+button.soft,
+button.pass {
+  background: #ffffff0c;
+  border: 1px solid #ffffff26;
+}
+button.pass {
+  background: #103332;
+}
+button.soft:disabled,
+button.gold:disabled {
+  opacity: 0.45;
+}
+button.gold:enabled:hover {
+  filter: brightness(1.09);
+  transform: translateY(-1px);
+}
+button.gold:enabled:active {
+  transform: translateY(1px);
+}
+button.icon {
+  width: 30px;
+  height: 30px;
+  color: var(--muted);
+  flex: none;
+}
+button.icon:hover {
+  background: #ffffff0b;
+}
+button.icon:disabled {
+  opacity: 0.4;
+}
+svg.lucide {
+  width: 1.25em;
+  height: 1.25em;
+  flex: none;
+  stroke-width: 1.8;
+}
+h2 {
+  font-size: 18px;
+  letter-spacing: 0.5px;
+}
+h3 {
+  font-size: 14px;
+  font-weight: 550;
+}
+code {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.app {
+  min-width: 1000px;
+  height: 100dvh;
+  min-height: 650px;
+  display: grid;
+  grid-template-rows: 76px minmax(0, 1fr);
+  background: radial-gradient(ellipse at 22% 28%, #1d302e, transparent 80%), #101a1b;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 0 26px;
+  background: #152123f2;
+  border-bottom: 1px solid #d7e6d61c;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  color: var(--gold);
+  white-space: nowrap;
+}
+.brand h1 {
+  font-size: 26px;
+  letter-spacing: 2px;
+  font-family: 'Songti SC', SimSun, serif;
+  font-weight: 900;
+  color: #fcf2d8;
+}
+.brand span {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border: 1px solid #c7a16caa;
+  border-radius: 5px;
+  letter-spacing: 2px;
+  background: #c09a5512;
+}
+.toolbar {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+.toolbar button,
+.speed {
+  padding: 0 15px;
+  height: 32px;
+}
+.toolbar button:last-child {
+  border-radius: 0;
+  border-right: 1px solid #ffffff27;
+  padding-right: 26px;
+}
+.toolbar button:disabled,
+header > button:disabled {
+  color: #80928f;
+}
+.speed {
+  position: relative;
+  gap: 5px;
+  cursor: pointer;
+}
+.speed select {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  cursor: pointer;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding-left: 40px;
+}
+.speed:has(select:focus) {
+  color: var(--gold);
+}
+.speed svg {
+  pointer-events: none;
+}
+.speed svg:last-child {
+  margin-left: 35px;
+  width: 14px;
+}
+main {
+  padding: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(296px, 22.5vw, 368px);
+  gap: 18px;
+  min-height: 0;
+}
+.loading {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+.toast {
+  position: fixed;
+  top: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #142321;
+  border: 1px solid #99794a;
+  box-shadow: 0 6px 30px #0005;
+  padding: 14px 20px;
+  z-index: 10;
+}
+@media (max-height: 790px), (max-width: 1180px) {
+  .app {
+    grid-template-rows: 62px minmax(0, 1fr);
+  }
+  header {
+    padding: 0 17px;
+    gap: 18px;
+  }
+  main {
+    padding: 12px;
+    gap: 12px;
+  }
+}

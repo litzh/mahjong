@@ -10,7 +10,7 @@ struct Setup {
     indicator: Option<Tile>,
     dealer: Option<Seat>,
     actor: Option<Seat>,
-    opening: bool,
+    deal: bool,
     hands: Seats<Vec<Tile>>,
     melds: Seats<Vec<Meld>>,
     singles: Seats<Vec<Tile>>,
@@ -36,7 +36,7 @@ fn setup(x: Setup) -> Result<Game> {
         &json!({"game_id":"fixture","ruleset":RULESET,"dealer":dealer,"previous_jin_ding":x.previous_jin_ding,
         "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":"42"}}),
     )?;
-    if x.opening {
+    if x.deal {
         let mut initial = g.initial;
         if let Some(ind) = x.indicator {
             let wall = initial["wall"].as_array_mut().unwrap();
@@ -46,7 +46,6 @@ fn setup(x: Setup) -> Result<Game> {
         return Game::start("fixture".into(), initial);
     }
     let map = Mapping::new(x.indicator.ok_or_else(|| invalid("缺少指示牌"))?);
-    g.phase = Phase::Turn;
     g.actor = Some(actor);
     g.drawn = x.drawn;
     g.map = map;
@@ -165,9 +164,11 @@ fn observe(g: &Game) -> Value {
 
 pub(crate) fn run(params: &Value) -> Result<Value> {
     fields(params, &["start", "steps", "payments", "next_indicator"])?;
-    let mut g = setup(parse(&params["start"])?)?;
+    let start: Setup = parse(&params["start"])?;
+    let dealt = start.deal;
+    let mut g = setup(start)?;
     let mut out = json!({"start":observe(&g),"trace":{}});
-    if g.phase == Phase::Opening {
+    if dealt {
         out["inventory"] = inventory(&g)?
     }
     let steps = params["steps"]
@@ -243,7 +244,7 @@ pub(crate) fn run(params: &Value) -> Result<Value> {
     if let Some(ind) = params.get("next_indicator") {
         let end = g.outcome.as_ref().ok_or_else(|| invalid("尚未结束"))?;
         let next = setup(Setup {
-            opening: true,
+            deal: true,
             dealer: Some(parse(&end["next_dealer"])?),
             previous_jin_ding: parse(&end["previous_jin_ding"])?,
             indicator: Some(parse(ind)?),
