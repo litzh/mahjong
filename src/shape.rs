@@ -17,6 +17,7 @@ pub(crate) struct Shapes {
     pub bad_pair: bool,
     pub pi: bool,
     pub lai_count: usize,
+    pub peng_peng_all_wait: bool,
 }
 
 fn split(mut c: [u8; 34]) -> bool {
@@ -190,13 +191,39 @@ impl Search<'_> {
         })
     }
 }
-pub(crate) fn solve(mapping: Mapping, hand: &[Tile], melds: &[Meld]) -> Shapes {
+/// 来牌前能否留出一张癞子单钓，其余牌全部组成刻子或杠。
+/// 每种普通牌补成整刻所需的癞子数是固定的，多出的三张癞子可自成一刻。
+pub(crate) fn peng_peng_all_wait(mapping: Mapping, hand: &[Tile], melds: &[Meld]) -> bool {
+    if hand.len() + 3 * melds.len() != 13
+        || !hand.contains(&mapping.lai)
+        || melds.iter().any(|m| m.kind == Kind::Chi)
+    {
+        return false;
+    }
+    let mut counts = [0usize; 34];
+    for &t in hand {
+        if mapping.pi.contains(&t) {
+            return false;
+        }
+        counts[t.index()] += 1;
+    }
+    let lai = std::mem::take(&mut counts[mapping.lai.index()]);
+    counts.iter().map(|n| (3 - n % 3) % 3).sum::<usize>() < lai
+}
+
+/// 已摸到手里的牌不再传入 incoming。听牌分析、点炮和抢杠传入未入手的来牌。
+pub(crate) fn solve(
+    mapping: Mapping,
+    hand: &[Tile],
+    melds: &[Meld],
+    incoming: Option<Tile>,
+) -> Shapes {
     let mut result = Shapes::default();
-    if hand.len() + 3 * melds.len() != 14 {
+    if hand.len() + usize::from(incoming.is_some()) + 3 * melds.len() != 14 {
         return result;
     }
     let mut natural = [0; 34];
-    for &t in hand {
+    for &t in hand.iter().chain(incoming.iter()) {
         if mapping.pi.contains(&t) {
             result.pi = true;
             return result;
@@ -210,6 +237,7 @@ pub(crate) fn solve(mapping: Mapping, hand: &[Tile], melds: &[Meld]) -> Shapes {
     if result.lai_count > 4 {
         return result;
     }
+    result.peng_peng_all_wait = incoming.is_some() && peng_peng_all_wait(mapping, hand, melds);
     let mut search = Search {
         mapping,
         melds,

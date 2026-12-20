@@ -177,6 +177,13 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
     ...t.duties.rain.map((i) => '下雨 · ' + '万筒条'[i]),
     p.wall_left === 13 ? '本轮不能补牌' : '',
   ].filter(Boolean)
+  const limit = t.peng_peng_all_wait
+    ? '碰碰和全听 · 仅自摸或抢杠'
+    : p.guo_shui === 'blocked'
+      ? '已过水 · 暂不能和点炮'
+      : p.guo_shui === 'jin_ding_only'
+        ? '已过水 · 点炮须金顶'
+        : ''
   return (
     <div className="controls" aria-live="polite">
       {t.outcome && !reviewing ? (
@@ -185,6 +192,19 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
         </button>
       ) : (
         <>
+          {limit && !t.outcome && (
+            <small
+              className="hu-limit"
+              title={
+                t.peng_peng_all_wait
+                  ? '四组刻或杠之外能留一张癞子单钓，不能和他人打出的牌。暗刻也算。'
+                  : '本人摸牌、补牌或吃碰生效后解除。抢杠按自摸处理。'
+              }
+            >
+              <TriangleAlert size={14} />
+              {limit}
+            </small>
+          )}
           {caution.length > 0 && p.phase === 'turn' && t.needs_input && !reviewing && (
             <small>
               <TriangleAlert size={14} />

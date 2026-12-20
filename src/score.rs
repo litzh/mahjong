@@ -129,7 +129,7 @@ impl Judgment {
             full: r,
         }
     }
-    fn rank(&self, w: Seat) -> (u8, i64, bool, i64) {
+    fn rank(&self, w: Seat) -> (u8, i64, bool, bool, i64) {
         (
             match self.summary["can_hu"].as_bool() {
                 Some(true) => 2,
@@ -139,6 +139,7 @@ impl Judgment {
             self.full["settlement"]["delta"][w.name()]["num"]
                 .as_i64()
                 .unwrap_or(0),
+            self.summary["jin_ding"] == true,
             self.full["hard"] == true,
             self.full["self_fan"].as_i64().unwrap_or(0),
         )
@@ -151,6 +152,7 @@ pub(crate) fn judge(
     tile: Tile,
     src: Source,
     shapes: &Shapes,
+    guo_shui: Option<GuoShui>,
     evidence: Option<&Evidence>,
 ) -> Judgment {
     let no = |code| Judgment::rejected(src, code);
@@ -169,6 +171,14 @@ pub(crate) fn judge(
     if shapes.legal.is_empty() {
         return no("INVALID_PAIR");
     }
+    let discard = src.kind == Origin::DianPao;
+    if discard && shapes.peng_peng_all_wait {
+        return no("PENG_PENG_HU_SELF_DRAW_ONLY");
+    }
+    if discard && guo_shui == Some(GuoShui::Blocked) {
+        return no("GUO_SHUI_BLOCKED");
+    }
+    let require_gold = discard && guo_shui == Some(GuoShui::JinDingOnly);
     let mut best = None;
     let mut alternatives = vec![];
     for shape in &shapes.legal {
@@ -190,7 +200,8 @@ pub(crate) fn judge(
                 own.add(name, if i == 0 { 3 } else { 1 })
             }
         }
-        if src.from.is_none() {
+        // 抢杠保留加杠者作为牌源和承包者，三笔都按自摸加番。
+        if !discard {
             own.add("zi_mo", 1)
         }
         if shape.hard {
@@ -213,11 +224,12 @@ pub(crate) fn judge(
         let mut amounts = Seats::new();
         let mut uncertain = false;
         let mut all_ten = true;
+        let mut known_below_ten = false;
         let mut all_known = true;
         for s in w.others() {
             let mut f = own.clone();
             f.fixed(p, s, small);
-            if src.from == Some(s) {
+            if discard && src.from == Some(s) {
                 f.add("dian_pao", 1)
             }
             let known = p.complete("singles", w)
@@ -240,7 +252,16 @@ pub(crate) fn judge(
                 }
             }
             all_ten &= f.total >= 10;
+            known_below_ten |= known && f.total < 10;
             amounts.insert(s, f);
+        }
+        let gold = wind || all_ten;
+        if require_gold && !gold && reasons.is_empty() {
+            if known_below_ten {
+                reasons.push(json!({"code":"GUO_SHUI_JIN_DING_ONLY"}));
+            } else {
+                uncertain = true;
+            }
         }
         let ok = if !reasons.is_empty() {
             Some(false)
@@ -256,7 +277,6 @@ pub(crate) fn judge(
         if uncertain {
             summary["missing"] = json!(missing)
         }
-        let gold = wind || all_ten;
         if gold {
             summary["jin_ding"] = json!(true)
         }

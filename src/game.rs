@@ -20,6 +20,7 @@ pub(crate) struct Game {
     map: Mapping,
     board: Position,
     hands: Seats<Vec<Tile>>,
+    guo_shui: Seats<GuoShui>,
     drawn: Option<Drawn>,
     phase: Phase,
     actor: Option<Seat>,
@@ -99,6 +100,7 @@ impl Game {
             map,
             board,
             hands,
+            guo_shui: Seats::new(),
             drawn: None,
             phase: Phase::Turn,
             actor: Some(dealer),
@@ -158,6 +160,7 @@ impl Game {
         if let Some(s) = who {
             p.viewer = s.name().into();
             p.hand = Some(self.hands[&s].clone());
+            p.guo_shui = self.guo_shui.get(&s).copied();
             if self.actor == who {
                 p.drawn = self.drawn
             }
@@ -225,17 +228,29 @@ impl Game {
             return None;
         }
         let (t, src) = self.source()?;
-        let mut hand = self.hands[&s].clone();
-        if src.from.is_some() {
-            hand.push(t)
-        }
-        let shapes = shape::solve(self.map, &hand, self.board.groups(s));
+        let result = self.judgment(s, t, src, settle);
+        result.can_hu().then_some(result)
+    }
+    fn judgment(&self, s: Seat, t: Tile, src: Source, settle: bool) -> score::Judgment {
+        let shapes = shape::solve(
+            self.map,
+            &self.hands[&s],
+            self.board.groups(s),
+            src.from.map(|_| t),
+        );
         let evidence = Evidence {
             hands: &self.hands,
             obligations: &self.obligations,
         };
-        let result = score::judge(&self.board, s, t, src, &shapes, settle.then_some(&evidence));
-        result.can_hu().then_some(result)
+        score::judge(
+            &self.board,
+            s,
+            t,
+            src,
+            &shapes,
+            self.guo_shui.get(&s).copied(),
+            settle.then_some(&evidence),
+        )
     }
     pub fn legal(&self, s: Seat) -> Vec<Action> {
         use Action::*;
@@ -338,6 +353,7 @@ impl Game {
             self.wall.pop_front()
         }
         .expect("牌墙已保留海底");
+        self.guo_shui.remove(&s);
         let h = self.hands.get_mut(&s).unwrap();
         h.push(t);
         h.sort();
@@ -452,6 +468,7 @@ impl Game {
         let result = json!({"kind":if winner.is_some(){"hu"}else{"huang_zhuang"},"winner":winner,"source":source,
             "entries":self.entries,"delta":delta,"next_dealer":self.board.dealer.unwrap().next(),"previous_jin_ding":prev});
         self.phase = Phase::Ended;
+        self.guo_shui.clear();
         self.actor = None;
         self.board.pending = None;
         self.drawn = None;
@@ -566,6 +583,20 @@ impl Game {
             self.finish(Some(*s));
             return Ok((chosen, rejected));
         }
+        // 此时整批响应已经校验，且无人报和成功。按打出时的局面判断放弃的机会，
+        // 吃碰意向落选仍算放过，只有实际吃碰或摸到牌才解除。
+        if self.phase == Phase::Claim {
+            for s in from.others() {
+                if let Some(j) = self.hu(s, false) {
+                    let limit = if j.summary["jin_ding"] == true {
+                        GuoShui::Blocked
+                    } else {
+                        GuoShui::JinDingOnly
+                    };
+                    self.guo_shui.insert(s, limit);
+                }
+            }
+        }
         self.board.pending = None;
         if let Some((_, s, a)) = first {
             let (kind, mut tiles) = match a {
@@ -579,6 +610,7 @@ impl Game {
             }
             tiles.push(tile);
             tiles.sort();
+            self.guo_shui.remove(s);
             self.meld(
                 *s,
                 Meld {

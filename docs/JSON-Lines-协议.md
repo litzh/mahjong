@@ -167,7 +167,9 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 `game.act` 提交 `game_id,expect_rev,seat,action`，用于当前一名行牌人。单张杠不补也照常计番，无人可认领。不补后由下家摸牌。动作成功仍须另查下雨和推金责任。庄家起手即可执行 `an_gang` 或 `dan_gang`，后者一次提交牌张和补牌选择。
 
-`game.resolve` 提交 `game_id,expect_rev,responses`，用于 `claim`、`rob`。键必须恰好为来源以外的三个座位，值各为一个动作。可选 `timed_out` 列出上层超时判过的座位，其动作须为 `pass`。缺席位、错版本、格式错误整批拒绝。格式正确但资格不符的响应视作过，结果中 `rejected` 按座位列出原因，限上层分别转告本人。按 W01–W14 裁决，不按键顺序裁决。
+`game.resolve` 提交 `game_id,expect_rev,responses`，用于 `claim`、`rob`。键必须恰好为来源以外的三个座位，值各为一个动作。可选 `timed_out` 列出上层超时判过的座位，其动作须为 `pass`。缺席位、错版本、格式错误整批拒绝。格式正确但资格不符的响应视作过，结果中 `rejected` 按座位列出原因，限上层分别转告本人。按 W01–W19 裁决，不按键顺序裁决。
+
+普通舍牌的三家响应在同一版本下独立提交给上层。只有整批裁决成功才会产生过水。若本可和却未报和，包括超时、过或选了其他动作，按该次能否金顶更新本人限制。前一次不足 6 番不触发。本人实际吃、碰、摸牌或补牌后解除，吃碰意向落选不解除。抢杠既不受过水限制，也不触发过水。
 
 两种写操作成功后均返回 `game_id,rev,phase`，有唯一行牌人时带 `actor`，在响应阶段带 `pending`。裁决结果另有 `chosen,rejected`。终局带 `outcome`。以下是独立于上例的随机一副，假定首打为普通牌、B 可吃、C 可碰。
 
@@ -195,6 +197,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `phase?`、`actor?` | 取设计稿第 3.2 节阶段值。离线另可用 `waiting` 表示等待一张来牌的假设局面。唯一行牌人用 `actor` |
 | `indicator?`、`pi?`、`lai?` | 完整对局从第 0 步起提供这三项。离线录入时给出指示牌即可。另传映射时必须与推导一致 |
 | `wall_left?`、`hand_sizes?` | 剩余墙牌数、各家当前手牌张数。都只计实牌，不含指示牌、已成的牌组、单张杠及待决牌 |
+| `guo_shui?` | 仅本人视角可传。省略表示未过水。`jin_ding_only` 表示放过非金顶，仅可和金顶点炮。`blocked` 表示放过金顶，不能再和任何点炮。两者均不限制自摸和抢杠 |
 | `hand?` | 本人当前手内的实牌数组，已摸入的牌也在内。缺失时不自动填牌。部分手牌可用于计数，不能当作完整手牌拆牌 |
 | `drawn?` | 本人刚摸入的 `{tile,source}`，来源同 `draw` 事件。这张牌已含在 `hand` 中，不重复计数 |
 | `melds?` | 按座位列出的普通牌组数组。每家按原成组顺序，加杠沿用原碰的位置和来源 |
@@ -218,7 +221,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 可以用 `50` 张手牌、`3` 张碰牌、`1` 张指示牌和 `82` 张墙牌核对总数。A 打的 `4t` 已经在 C 的碰牌组中，A 的舍牌区为空。
 
-若 C 随后摸到第四张 `4t` 并申请加杠，`rob` 阶段保留原碰，第四张放在 `pending`。加杠成功后，原位置的 `peng` 更新为 `jia_gang`，保留 `from:"A"` 和 `take:"4t"`。该组从 1 番增至 2 番，`opened.C` 和 `open_meld_count.C` 均不变。若被抢杠，原碰仍计 1 番（W10）。
+若 C 随后摸到第四张 `4t` 并申请加杠，`rob` 阶段保留原碰，第四张放在 `pending`。加杠成功后，原位置的 `peng` 更新为 `jia_gang`，保留 `from:"A"` 和 `take:"4t"`。该组从 1 番增至 2 番，`opened.C` 和 `open_meld_count.C` 均不变。若被抢杠，原碰仍计 1 番（W10）。来源保留 `{"type":"qiang_gang","from":"C"}`，从 C 的下家起截和，由 C 承包。三笔 `items` 各计 `zi_mo` 1 番，另计 `qiang_gang` 番种，不再加 `dian_pao`（W18）。
 
 ## 6. 公开信息校验与算牌
 
@@ -290,6 +293,14 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 `analysis.hu` 的 `opened` 和 `open_meld_count` 只描述被分析者，分别返回布尔值和整数。计番明细中 `kind:"open_meld"` 表示开口番。点杠由开口 1 番和 `dian_gang` 1 番组成，碰后加杠由原碰的开口 1 番和 `jia_gang` 1 番组成，暗杠只计 `an_gang` 2 番。
 
+三个判和分析入口共用以下限制。听牌分析仍可返回 `shape:true`，每个来源单独判断 `can_hu`。过水状态取自本人局面，不能从公开事件推断。
+
+| `reasons[].code` | 普通点炮不能和的原因 |
+| --- | --- |
+| `GUO_SHUI_JIN_DING_ONLY` | 放过非金顶，本次未达金顶。若其余条件已满足但资料不足以确定金顶，则返回 `can_hu:null` 和 `missing` |
+| `GUO_SHUI_BLOCKED` | 已放过金顶，暂不能和点炮 |
+| `PENG_PENG_HU_SELF_DRAW_ONLY` | 碰碰和持癞全听，只可自摸或抢杠。按来牌前能否组成四组刻或杠并留一癞单钓判定，含暗刻，无须逐张达到 6 番 |
+
 以下按 B12 检查一次杠上花。把已杠的 `3b` 放在 `singles`，待补的 `4t` 放在 `tile`，本人手牌内不再重复写它。A 自身已满 7 番，三家确切番数和最终支付仍需补充资料。
 
 ```jsonl
@@ -327,7 +338,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 ### 8.1 牌谱
 
 - `replay.export` 传 `game_id,viewer`。普通视角返回 `{record}`，其中仅有 `replay_version,ruleset,viewer,events`。允许全量导出时可用 `viewer:"full"`。只有完整记录可以还原或分支。
-- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。`initial` 保存 `dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，移除原 `game_id,expect_rev`。查询、错误请求不入谱。
+- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。`initial` 保存 `dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
 - `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在指示牌已公开、庄家尚未行动的局面。原记录不变，加载失败不留下半副牌。
 - 公开或座位记录可以交给 `validate.history`。读到历史中的私有缺口时保留未知。向线上玩家输出研究结果时，必须从**当时**的视角重新求值。
 
@@ -335,7 +346,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 
 `case.list` 接收可选 `prefix`，返回 `cases`，每项含 `id,title,coverage`。编号沿用 v0.4。`case.run` 接收 `ids` 或单个内联 `case`，二选一。每条返回 `id,status,actual,diff`，状态为 `passed`、`failed`、`uncovered`。内联用例指定 `method,params,expect`，只允许无副作用的校验、分析或映射方法。断言按字段子集比较，对数组要求顺序和长度一致。失败的 `diff` 项给出 `path,expected,actual`。
 
-内置目录中 225 个编号的 `coverage` 均为 `executable`，保留 `uncovered` 供将来尚未接入的编号使用。同一编号有多个子例时，`actual` 按数据文件顺序返回数组，差异路径从 `$[0]` 开始。任一子例失败，整个编号返回 `failed`。单个子例直接返回结果对象。
+内置目录中 230 个编号的 `coverage` 均为 `executable`，保留 `uncovered` 供将来尚未接入的编号使用。同一编号有多个子例时，`actual` 按数据文件顺序返回数组，差异路径从 `$[0]` 开始。任一子例失败，整个编号返回 `failed`。单个子例直接返回结果对象。
 
 内置的 `fixture.round` 和 `fixture.group` 仅供编译进引擎的子例使用。前者返回独立牌局的初始观测值 `start` 和按步骤编号的 `trace`，后者返回局部代牌是否成立及所有可行解释。二者均不能由内联请求调用。下例只断言翻红中产生的皮子和癞子。
 

@@ -144,18 +144,13 @@ fn observe(g: &Game) -> Value {
         let mut state = json!({"opened":g.board.openings(s)>0,"open_meld_count":g.board.openings(s),
             "hand_size":g.hands[&s].len(),"melds":g.board.groups(s),"singles":g.board.single(s),
             "fan":score::fixed_fan(&g.board,s),"pi_count":pi,"gang_count":gang,
-            "can_hu":actions.contains(&Action::Hu),"action_count":actions.len(),
+            "can_hu":actions.contains(&Action::Hu),"action_count":actions.len(),"guo_shui":g.guo_shui.get(&s),
             "push_fan":score::push_fan(&g.board,s),"push":score::push_obligation(&g.board,s,held)});
         if let Some((t, source)) = g.source()
             && source.valid(s)
             && (source.from.is_some() || g.actor == Some(s))
         {
-            let mut h = g.hands[&s].clone();
-            if source.from.is_some() {
-                h.push(t)
-            }
-            let shapes = shape::solve(g.map, &h, g.board.groups(s));
-            state["judgment"] = score::judge(&g.board, s, t, source, &shapes, None).summary;
+            state["judgment"] = g.judgment(s, t, source, false).summary;
         }
         r[s.name()] = state;
     }
@@ -213,6 +208,13 @@ pub(crate) fn run(params: &Value) -> Result<Value> {
                 step["ok"] = json!(true);
                 if method == "game.resolve" {
                     step["chosen"] = reply["chosen"].clone();
+                    step["public_window"] = g
+                        .visible_events(None, rev as i64)
+                        .into_iter()
+                        .find(|e| e["type"] == "window_closed")
+                        .unwrap();
+                    step["recorded_responses"] =
+                        g.steps.last().unwrap()["params"]["responses"].clone();
                     step["rejected_count"] = json!(reply["rejected"].as_object().unwrap().len());
                     step["rejected"] = reply["rejected"].clone()
                 }

@@ -54,6 +54,7 @@ type Position = {
   dealer: Seat
   wall_left: number
   hand: string[]
+  guo_shui?: 'jin_ding_only' | 'blocked'
   hand_sizes: BySeat<number>
   indicator: string
   pi: string[]
@@ -71,6 +72,7 @@ export type Table = {
   position: Position
   legal_actions: Action[]
   needs_input: boolean
+  peng_peng_all_wait: boolean
   fixed: BySeat<number>
   events: GameEvent[]
   hands?: BySeat<string[]>
@@ -141,6 +143,9 @@ export const names: Record<string, string> = {
   PI_IN_HAND: '手中有皮子',
   TOO_MANY_LAI: '小和不能有多张癞子',
   NO_UNSEEN_COPIES: '无未见牌',
+  PENG_PENG_HU_SELF_DRAW_ONLY: '碰碰和持癞全听，仅可自摸或抢杠',
+  GUO_SHUI_JIN_DING_ONLY: '已过水，只能和金顶点炮',
+  GUO_SHUI_BLOCKED: '已放过金顶，暂不能和点炮',
   INVALID_SHAPE: '牌型不成立',
   NOT_COMPLETE: '牌型不成立',
   NO_JIANG: '缺少有效将牌',

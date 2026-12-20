@@ -43,9 +43,12 @@ fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<V
     let mut list = vec![];
     let srcs = sources(args, s)?;
     for tile in selected(args)? {
-        let mut hand = p.hand.clone().unwrap();
-        hand.push(tile);
-        let shapes = shape::solve(p.mapping().unwrap(), &hand, p.groups(s));
+        let shapes = shape::solve(
+            p.mapping().unwrap(),
+            p.hand.as_ref().unwrap(),
+            p.groups(s),
+            Some(tile),
+        );
         if !shapes.formed && args.get("tiles").is_none() {
             continue;
         }
@@ -56,7 +59,7 @@ fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<V
                 if left == 0 {
                     score::Judgment::rejected(src, "NO_UNSEEN_COPIES").summary
                 } else {
-                    judge(p, s, tile, src, &shapes, None).summary
+                    judge(p, s, tile, src, &shapes, p.guo_shui, None).summary
                 }
             })
             .collect();
@@ -134,15 +137,16 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
         } else if n[tile.index()] == 4 {
             return Ok(score::Judgment::rejected(src, "NO_UNSEEN_COPIES").full);
         }
-        let mut hand = p.hand.clone().unwrap();
-        if p.drawn.is_none() {
-            hand.push(tile)
-        }
-        if hand.len() + 3 * p.groups(s).len() != 14 {
+        if total + usize::from(p.drawn.is_none()) != 14 {
             return Err(invalid("加入来牌后的组合张数应为 14"));
         }
-        let shapes = shape::solve(mapping, &hand, p.groups(s));
-        let mut result = judge(&p, s, tile, src, &shapes, None).full;
+        let shapes = shape::solve(
+            mapping,
+            p.hand.as_ref().unwrap(),
+            p.groups(s),
+            p.drawn.is_none().then_some(tile),
+        );
+        let mut result = judge(&p, s, tile, src, &shapes, p.guo_shui, None).full;
         if let Some(events) = args.get("events") {
             // 事件截至当前局面。以片段起点为基准，不能在终点局面上重复累加。
             let checked = validation::validate(
@@ -196,6 +200,8 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
     };
     let mut options = vec![];
     p.drawn = None;
+    // 能在本人的摸打阶段舍牌，先前的过水必已解除。
+    p.guo_shui = None;
     for act in actions {
         if !candidates.contains(&act) {
             return Err(invalid("无效的舍牌候选动作"));

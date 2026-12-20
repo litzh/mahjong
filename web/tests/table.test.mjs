@@ -165,26 +165,50 @@ test('真人对战、恢复、结算、复盘与分支', { timeout: 90000 }, asy
   assert.equal(await loc('.seat.self b').textContent(), '北')
   assert.equal(await loc('.seat.right b').textContent(), '东')
   assert.equal(await loc('.policy').textContent(), '完全随机')
-  await newRound('6', '基础随机')
-  await page.setViewportSize({ width: 1024, height: 720 })
-  for (const move of '2w 3w chi 3w chi 3w 6w 7w 6b 8w 1b 4z 8b 9b 3t chi 4t 3b 1w 2t 9b 4z hu'.split(' ')) {
-    await page.waitForFunction(() =>
-      document.querySelector('.rack.self button:enabled,.controls button:enabled'),
-    )
-    const rev = await loc('main').getAttribute('data-rev')
-    if (move === 'hu' || move === 'chi') {
-      if (move === 'chi') await capture('chi')
-      await loc('[data-action=' + move + ']')
-        .first()
-        .click()
-    } else {
-      await loc('button[data-tile="' + move + '"]')
-        .first()
-        .click()
-      await loc('[data-action=discard], [data-action=dan_gang]').last().click()
+  const play = async (moves) => {
+    for (const move of moves.split(' ')) {
+      await page.waitForFunction(() =>
+        document.querySelector('.rack.self button:enabled,.controls button:enabled'),
+      )
+      const rev = await loc('main').getAttribute('data-rev')
+      if (['hu', 'chi', 'peng', 'pass'].includes(move)) {
+        if (move === 'chi') await capture('chi')
+        await loc('[data-action=' + move + ']')
+          .first()
+          .click()
+      } else {
+        await loc('button[data-tile="' + move + '"]')
+          .first()
+          .click()
+        await loc('[data-action=discard], [data-action=dan_gang]').last().click()
+      }
+      await page.waitForFunction((r) => document.querySelector('main').dataset.rev !== r, rev)
     }
-    await page.waitForFunction((r) => document.querySelector('main').dataset.rev !== r, rev)
   }
+  await page.setViewportSize({ width: 1024, height: 720 })
+  await newRound('34', '基础随机')
+  await play('3z 7w 1b 4b 5b 6b 7b 8b 6b 1b 1t chi 2t 3t peng 4t peng 6t chi')
+  await loc('button[data-tile="6z"]').first().click()
+  await click('打出不补')
+  await waitStep(118)
+  await loc('[data-action=hu]').waitFor()
+  await click('暂停')
+  await play('pass')
+  await waitStep(119)
+  await loc('.controls').getByText('已过水 · 暂不能和点炮').waitFor()
+  await capture('guo-shui')
+  await page.reload()
+  await waitStep(119)
+  await loc('.controls').getByText('已过水 · 暂不能和点炮').waitFor()
+  await newRound('175', '基础随机')
+  await play('6b 7b 5z 5z 1w 5w peng 5w 9w 5b 8w 6t 6w peng 6t 8t 2w 9t 3z 5z 1t 3b 4z 3z pass peng')
+  await click('暂停')
+  await play('4z')
+  await waitStep(140)
+  await loc('.controls').getByText('碰碰和全听 · 仅自摸或抢杠').waitFor()
+  await capture('all-wait')
+  await newRound('6', '基础随机')
+  await play('2w 3w chi 3w chi 3w 6w 7w 6b 8w 1b 4z 8b 9b 3t chi 4t 3b 1w 2t 9b 4z hu')
   await page.getByRole('heading', { name: '东家和牌 · 杠上花' }).waitFor()
   await capture('hu')
   assert.deepEqual(errors, [])

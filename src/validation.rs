@@ -10,8 +10,8 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
     if p.viewer != "public" && p.seat().is_none() {
         return Err(invalid("视角错误"));
     }
-    if p.viewer == "public" && (p.hand.is_some() || p.drawn.is_some()) {
-        return Err(invalid("公开视角不能提供手牌"));
+    if p.viewer == "public" && (p.hand.is_some() || p.drawn.is_some() || p.guo_shui.is_some()) {
+        return Err(invalid("公开视角不能提供手牌、摸牌或过水状态"));
     }
     if let Some(m) = p.mapping() {
         p.lai.get_or_insert(m.lai);

@@ -78,6 +78,13 @@ pub enum Origin {
     GangShangHua,
     HaiDi,
 }
+/// 仅限制普通点炮。未过水时不在本人局面中输出此字段。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GuoShui {
+    JinDingOnly,
+    Blocked,
+}
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -175,6 +182,8 @@ pub struct Position {
     pub hand_sizes: Seats<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand: Option<Vec<Tile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guo_shui: Option<GuoShui>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

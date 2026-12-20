@@ -172,14 +172,14 @@ fn built_in_cases() {
     };
     let mut initial = counts(include_str!("../cases/regression.jsonl"));
     let added = counts(include_str!("../cases/scenarios.jsonl"));
-    assert_eq!((initial.len(), added.len()), (128, 97));
+    assert_eq!((initial.len(), added.len()), (128, 102));
     assert!(added.keys().all(|id| !initial.contains_key(id)));
     initial.extend(added);
-    assert_eq!(initial.values().sum::<usize>(), 304);
+    assert_eq!(initial.values().sum::<usize>(), 323);
     let mut e = Engine::study();
     let catalog = call(&mut e, "list", "case.list", json!({}));
     let list = catalog["cases"].as_array().unwrap();
-    assert_eq!(list.len(), 225);
+    assert_eq!(list.len(), 230);
     let ids: Vec<_> = list.iter().map(|r| &r["id"]).collect();
     let report = call(&mut e, "run", "case.run", json!({"ids":ids}));
     let results = report["cases"].as_array().unwrap();
@@ -889,4 +889,202 @@ fn runnable_examples() {
             assert!(r.get("result").is_some(), "{r}")
         }
     }
+}
+
+fn record(g: &mut Engine, viewer: &str) -> Value {
+    call(
+        g,
+        "export",
+        "replay.export",
+        json!({"game_id":"g","viewer":viewer}),
+    )["record"]
+        .take()
+}
+
+#[test]
+fn w19_losing_claim_is_visible_only_in_full_record() {
+    let run = |choice: Value| {
+        let mut g = Engine::study();
+        let fixed = [
+            (0, "4t"),
+            (4, "2t"),
+            (5, "3t"),
+            (8, "4t"),
+            (9, "4t"),
+            (53, "4b"),
+        ];
+        call(&mut g, "new", "game.create", create(wall(&fixed), "A"));
+        act(&mut g, 0, "A", json!({"type":"discard","tile":"4t"}));
+        let r = call(
+            &mut g,
+            "window",
+            "game.resolve",
+            json!({"game_id":"g","expect_rev":1,
+            "responses":{"C":{"type":"peng"},"B":choice,"D":{"type":"pass"}}}),
+        );
+        assert_eq!(r["chosen"], json!({"seat":"C","action":{"type":"peng"}}));
+        assert_eq!(r["rejected"], json!({}));
+        g
+    };
+    let mut chi = run(json!({"type":"chi","use":["2t","3t"]}));
+    let mut pass = run(json!({"type":"pass"}));
+    for who in ["public", "A", "B", "C", "D"] {
+        assert_eq!(view(&mut chi, who), view(&mut pass, who));
+        assert_eq!(record(&mut chi, who), record(&mut pass, who));
+        let params = json!({"game_id":"g","viewer":who,"after_rev":0});
+        let log = call(&mut chi, "log", "game.events", params.clone());
+        assert_eq!(log, call(&mut pass, "log", "game.events", params));
+        assert!(!log.to_string().contains("responses"));
+    }
+    for (g, kind) in [(&mut chi, "chi"), (&mut pass, "pass")] {
+        let full = record(g, "full");
+        let responses = &full["steps"][1]["params"]["responses"];
+        assert_eq!(responses["B"]["type"], kind);
+        assert_eq!(responses["C"]["type"], "peng");
+        assert_eq!(responses["D"]["type"], "pass");
+    }
+}
+
+#[test]
+fn guo_shui_survives_replay_but_is_private_and_clears_on_draw() {
+    // D 碰一万、杠皮子后，三暗刻单钓六条。A、B 先后打六条。
+    let mut fixed = vec![
+        (0, "1w"),
+        (53, "4b"),
+        (54, "6t"),
+        (55, "6t"),
+        (56, "9b"),
+        (57, "6t"),
+        (135, "1b"),
+    ];
+    fixed.extend(
+        [12, 13, 14, 15, 28, 29, 30, 31, 44, 45, 46, 47, 51]
+            .into_iter()
+            .zip([
+                "1w", "1w", "2t", "2t", "2t", "7b", "7b", "7b", "9w", "9w", "9w", "6t", "3b",
+            ]),
+    );
+    let mut g = Engine::study();
+    call(&mut g, "new", "game.create", create(wall(&fixed), "A"));
+    act(&mut g, 0, "A", json!({"type":"discard","tile":"1w"}));
+    respond(&mut g, 1, "A", "D", json!({"type":"peng"}));
+    act(
+        &mut g,
+        2,
+        "D",
+        json!({"type":"dan_gang","tile":"3b","replace":true}),
+    );
+    act(&mut g, 3, "D", json!({"type":"discard","tile":"1b"}));
+    respond(&mut g, 4, "D", "", Value::Null);
+    act(&mut g, 5, "A", json!({"type":"discard","tile":"6t"}));
+    let before = view(&mut g, "D");
+    assert!(
+        before["legal_actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"hu"}))
+    );
+    let mut args = json!({"game_id":"g","expect_rev":6,"timed_out":["D"],
+        "responses":{"B":{"type":"pass"},"C":{"type":"pass"},"D":{"type":"hu"}}});
+    assert_eq!(
+        query(&mut g, "bad", "game.resolve", args.clone())["error"]["code"],
+        "INVALID_PARAMS"
+    );
+    assert_eq!(view(&mut g, "D"), before);
+    args["responses"]["D"]["type"] = json!("pass");
+    call(&mut g, "timeout", "game.resolve", args);
+    act(&mut g, 7, "B", json!({"type":"discard","tile":"6t"}));
+    let mid = view(&mut g, "D");
+    assert_eq!(mid["position"]["guo_shui"], "jin_ding_only");
+    assert_eq!(mid["legal_actions"], json!([{"type":"pass"}]));
+    for s in ["public", "A", "B", "C"] {
+        assert!(view(&mut g, s)["position"].get("guo_shui").is_none());
+        let events = record(&mut g, s).to_string();
+        assert!(!events.contains("guo_shui") && !events.contains("timed_out"));
+    }
+    let check = call(
+        &mut g,
+        "check",
+        "analysis.hu",
+        json!({"position":mid["position"],
+        "tile":"6t","source":{"type":"dian_pao","from":"B"}}),
+    );
+    assert_eq!(check["reasons"][0]["code"], "GUO_SHUI_JIN_DING_ONLY");
+    respond(&mut g, 8, "B", "", Value::Null);
+    act(&mut g, 9, "C", json!({"type":"discard","tile":"9b"}));
+    respond(&mut g, 10, "C", "", Value::Null);
+    assert!(view(&mut g, "D")["position"].get("guo_shui").is_none());
+    assert_eq!(
+        act(&mut g, 11, "D", json!({"type":"hu"}))["outcome"]["winner"],
+        "D"
+    );
+    let full = record(&mut g, "full");
+    assert_eq!(full["steps"][6]["params"]["timed_out"], json!(["D"]));
+    let mut fork = Engine::study();
+    call(
+        &mut fork,
+        "branch",
+        "replay.load",
+        json!({"game_id":"g","record":full,"until_rev":8}),
+    );
+    assert_eq!(view(&mut fork, "D"), mid);
+}
+
+#[test]
+fn discard_limits_apply_to_analysis_by_source_and_respect_missing_fan() {
+    let mut g = Engine::study();
+    let mut p = json!({"ruleset":RULESET,"viewer":"A","indicator":"4b","phase":"waiting",
+        "guo_shui":"jin_ding_only","hand":["2t","2t","2t","7b","7b","7b","9w","9w","9w","6t"],
+        "melds":{"A":[{"type":"peng","tiles":["1w","1w","1w"],"take":"1w","from":"D"}],"B":[],"C":[],"D":[]},
+        "singles":{"A":["5z"],"B":["5b","5b"],"C":["3b","3b","3b","4b"]}});
+    let check = |g: &mut Engine, p: &Value| {
+        call(g,"wait","analysis.waits",json!({"position":p,"tiles":["6t"],
+            "sources":[{"type":"dian_pao","from":"B"},{"type":"zi_mo"},{"type":"qiang_gang","from":"C"}]}))["waits"][0]["by_source"].take()
+    };
+    let partial = check(&mut g, &p);
+    assert!(partial[0]["can_hu"].is_null());
+    assert_eq!(partial[0]["missing"], json!(["singles.D"]));
+    p["singles"]["D"] = json!([]);
+    assert_eq!(check(&mut g, &p)[0]["can_hu"], false);
+    p["singles"]["D"] = json!(["5b", "5b"]);
+    assert_eq!(check(&mut g, &p)[0]["can_hu"], true);
+    p["guo_shui"] = json!("blocked");
+    let locked = check(&mut g, &p);
+    assert_eq!(locked[0]["reasons"][0]["code"], "GUO_SHUI_BLOCKED");
+    assert_eq!(locked[1]["can_hu"], true);
+    assert_eq!(locked[2]["can_hu"], true);
+    p.as_object_mut().unwrap().remove("guo_shui");
+    p["hand"][9] = json!("5b");
+    p["singles"]["D"] = json!([]);
+    let all = check(&mut g, &p);
+    assert_eq!(all[0]["reasons"][0]["code"], "PENG_PENG_HU_SELF_DRAW_ONLY");
+    assert_eq!(all[1]["can_hu"], true);
+    assert_eq!(all[2]["can_hu"], true);
+    p["phase"] = json!("turn");
+    p["hand"].as_array_mut().unwrap().push(json!("8w"));
+    let choices = call(
+        &mut g,
+        "discards",
+        "analysis.discards",
+        json!({"position":p,
+        "actions":[{"type":"discard","tile":"8w"}]}),
+    );
+    let waits = choices["options"][0]["waits"].as_array().unwrap();
+    let six = waits.iter().find(|w| w["tile"] == "6t").unwrap();
+    assert_eq!(six["by_source"][0]["can_hu"], true);
+    assert!(
+        six["by_source"].as_array().unwrap()[1..]
+            .iter()
+            .all(|j| j["reasons"][0]["code"] == "PENG_PENG_HU_SELF_DRAW_ONLY")
+    );
+    let public = json!({"ruleset":RULESET,"viewer":"public","guo_shui":"blocked"});
+    assert_eq!(
+        query(
+            &mut g,
+            "bad",
+            "validate.position",
+            json!({"position":public})
+        )["error"]["code"],
+        "INVALID_PARAMS"
+    );
 }

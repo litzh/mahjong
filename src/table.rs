@@ -150,6 +150,15 @@ impl Table {
         view["events"] = json!(self.game.visible_events(Some(s), -1));
         view["needs_input"] = json!(Self::waits_for_player(&actions));
         view["duties"] = json!({"push":duty.push,"rain":duty.rain});
+        view["peng_peng_all_wait"] = json!(
+            !self.ended()
+                && position.openings(s) > 0
+                && shape::peng_peng_all_wait(
+                    position.mapping().unwrap(),
+                    position.hand.as_ref().unwrap(),
+                    position.groups(s)
+                )
+        );
         view["fixed"] = json!(per_seat(|x| score::fixed_fan(&position, x)));
         if let Some(shape) = &self.game.winning_shape {
             view["winning_shape"] = shape.clone();
