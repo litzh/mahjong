@@ -9,6 +9,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeSet, VecDeque},
 };
+pub(crate) mod scenario;
 
 #[derive(Clone)]
 pub(crate) struct Game {
@@ -292,6 +293,7 @@ impl Game {
                 continue;
             }
             if self.map.special(tile) {
+                // 出牌时始终可打特殊牌不补。推金和下雨责任在行动后单独结算。
                 moves.push(DanGang {
                     tile,
                     replace: false,
@@ -349,14 +351,26 @@ impl Game {
             json!({"type":"draw","seat":s,"tile":t,"source":source,"wall_left":self.wall.len()}),
         )
     }
-    fn check_obligations(&mut self, s: Seat, t: Tile) {
-        let held_pi = self.hands[&s]
-            .iter()
-            .filter(|t| self.map.pi.contains(t))
-            .count();
-        if score::push_obligation(&self.board, s, held_pi) {
+    // 在取走打出的牌以前判断本次是否有机会推金。海底摸牌不进入此处。
+    fn check_push(&mut self, s: Seat, tile: Tile, replace: bool) {
+        let hand = &self.hands[&s];
+        let held = hand.iter().filter(|t| self.map.pi.contains(t)).count();
+        let played_pi = self.map.pi.contains(&tile);
+        if held <= usize::from(played_pi) {
+            // 已杠完所留的皮子。随后新摸入的皮子要等有机会打出时再判断。
+            self.obligations.tui_jin.remove(&s);
+            return;
+        }
+        // 补牌后仍可继续推。余 13 张打出一张皮子后不能再补，已尽本回合义务。
+        // 牌墙允许补牌时，主动不补且仍留皮，终局需要复核承包。
+        if replace || (self.wall.len() == 13 && played_pi) {
+            return;
+        }
+        if score::push_obligation(&self.board, s, held) {
             self.obligations.tui_jin.insert(s);
         }
+    }
+    fn check_rain(&mut self, s: Seat, t: Tile) {
         for target in s.others() {
             if let Some((from, suit)) = score::rain(&self.board, target)
                 && s != from
@@ -372,10 +386,7 @@ impl Game {
         self.emit(json!({"type":"settled","entry":entry}));
         self.entries.push(entry)
     }
-    fn interim(&mut self, s: Seat) {
-        if self.paid {
-            return;
-        }
+    fn gang_counts(&self, s: Seat) -> (usize, usize) {
         let singles = self.board.single(s);
         let pi = singles.iter().filter(|t| self.map.pi.contains(t)).count();
         let mut total = pi + 2 * (singles.len() - pi);
@@ -386,7 +397,11 @@ impl Game {
                 _ => 0,
             }
         }
-        if pi < 7 && total < 10 {
+        (pi, total)
+    }
+    fn interim(&mut self, s: Seat) {
+        let (pi, total) = self.gang_counts(s);
+        if self.paid || (pi < 7 && total < 10) {
             return;
         }
         self.paid = true;
@@ -403,13 +418,9 @@ impl Game {
         let mut prev = None;
         if let Some(w) = winner {
             // 若后续行牌已使各家达标，先前留皮不再造成起和番数不足。
-            self.obligations.tui_jin.retain(|&s| {
-                let held = self.hands[&s]
-                    .iter()
-                    .filter(|t| self.map.pi.contains(t))
-                    .count();
-                score::push_obligation(&self.board, s, held)
-            });
+            self.obligations
+                .tui_jin
+                .retain(|&s| score::push_liability(&self.board, s));
             let (t, src) = self.source().unwrap();
             source = Some(src);
             let j = self.hu(w, true).expect("已通过和牌检查");
@@ -452,6 +463,9 @@ impl Game {
         self.drawn = None;
         match a {
             Discard { tile } => {
+                if self.phase == Phase::Turn {
+                    self.check_push(s, tile, false);
+                }
                 take(self.hands.get_mut(&s).unwrap(), tile);
                 self.board.pending = Some(Pending { from: s, tile });
                 if self.phase == Phase::Opening {
@@ -464,7 +478,7 @@ impl Game {
                         return;
                     }
                 }
-                self.check_obligations(s, tile);
+                self.check_rain(s, tile);
                 self.emit(json!({"type":"discard","seat":s,"tile":tile}));
                 self.phase = Phase::Claim;
                 self.actor = None
@@ -473,13 +487,14 @@ impl Game {
                 if self.phase == Phase::OpeningChoice {
                     self.board.pending = None
                 } else {
+                    self.check_push(s, tile, replace);
                     take(self.hands.get_mut(&s).unwrap(), tile)
                 }
                 self.board.singles.get_mut(&s).unwrap().push(tile);
                 self.emit(json!({"type":"dan_gang","seat":s,"tile":tile,"replace":replace}));
                 self.interim(s);
                 if !replace {
-                    self.check_obligations(s, tile)
+                    self.check_rain(s, tile)
                 }
                 self.draw(if replace { s } else { s.next() }, replace)
             }

@@ -27,9 +27,13 @@ fn catalog() -> &'static BTreeMap<String, Case> {
                 },
             );
         }
-        for line in include_str!("../cases/regression.jsonl")
-            .lines()
-            .filter(|s| !s.is_empty())
+        for line in concat!(
+            include_str!("../cases/regression.jsonl"),
+            "\n",
+            include_str!("../cases/scenarios.jsonl")
+        )
+        .lines()
+        .filter(|s| !s.is_empty())
         {
             let row: Value = serde_json::from_str(line).expect("内置用例必须是 JSON");
             cases
@@ -63,7 +67,7 @@ fn diff(exp: &Value, actual: &Value, path: &str, errors: &mut Vec<Value>) {
         errors.push(json!({"path":path,"expected":exp,"actual":actual}))
     }
 }
-fn evaluate(id: &str, tests: &[Value]) -> Result<Value> {
+fn evaluate(id: &str, tests: &[Value], builtin: bool) -> Result<Value> {
     let mut errors = vec![];
     let mut actual = vec![];
     for (i, t) in tests.iter().enumerate() {
@@ -71,14 +75,30 @@ fn evaluate(id: &str, tests: &[Value]) -> Result<Value> {
         if t.get("expect").is_none() {
             return Err(invalid("缺少 expect"));
         }
-        let out = analysis::run(string(t, "method")?, &t["params"])?;
+        let method = string(t, "method")?;
+        // 只有随二进制编译的局面可以访问完整牌墙。内联输入只允许只读分析。
+        let result = match (builtin, method) {
+            (true, "fixture.round") => game::scenario::run(&t["params"]),
+            (true, "fixture.group") => shape::group(&t["params"]),
+            _ => analysis::run(method, &t["params"]),
+        };
         let path = if tests.len() == 1 {
             "$".to_string()
         } else {
             format!("$[{i}]")
         };
-        diff(&t["expect"], &out, &path, &mut errors);
-        actual.push(out);
+        match result {
+            Ok(out) => {
+                diff(&t["expect"], &out, &path, &mut errors);
+                actual.push(out);
+            }
+            Err(e) if builtin => {
+                let out = json!({"fixture_error":e});
+                errors.push(json!({"path":path,"expected":t["expect"],"actual":out}));
+                actual.push(out);
+            }
+            Err(e) => return Err(e),
+        }
     }
     let status = if tests.is_empty() {
         "uncovered"
@@ -110,13 +130,13 @@ pub fn run(method: &str, p: &Value) -> Result<Value> {
         }
     } else if let Some(x) = p.get("case") {
         fields(p, &["case"])?;
-        output.push(evaluate(string(x, "id")?, std::slice::from_ref(x))?)
+        output.push(evaluate(string(x, "id")?, std::slice::from_ref(x), false)?)
     } else {
         fields(p, &["ids"])?;
         let ids: Vec<String> = parse(&p["ids"])?;
         for id in ids {
             let c = catalog().get(&id).ok_or_else(|| invalid("未知用例编号"))?;
-            output.push(evaluate(&id, &c.tests)?)
+            output.push(evaluate(&id, &c.tests, true)?)
         }
     }
     Ok(json!({"cases":output}))

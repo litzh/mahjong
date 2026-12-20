@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use wuhan_mahjong::{Engine, RULESET, tiles::Tile};
@@ -155,27 +156,161 @@ fn bad_lines_are_isolated() {
 }
 #[test]
 fn built_in_cases() {
+    let counts = |data: &str| {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for line in data.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert!(
+                row["expect"].as_object().is_some_and(|m| !m.is_empty()),
+                "{line}"
+            );
+            *counts
+                .entry(row["id"].as_str().unwrap().into())
+                .or_default() += 1;
+        }
+        counts
+    };
+    let mut initial = counts(include_str!("../cases/regression.jsonl"));
+    let added = counts(include_str!("../cases/scenarios.jsonl"));
+    assert_eq!((initial.len(), added.len()), (128, 97));
+    assert!(added.keys().all(|id| !initial.contains_key(id)));
+    initial.extend(added);
+    assert_eq!(initial.values().sum::<usize>(), 304);
     let mut e = Engine::study();
     let catalog = call(&mut e, "list", "case.list", json!({}));
     let list = catalog["cases"].as_array().unwrap();
     assert_eq!(list.len(), 225);
     let ids: Vec<_> = list.iter().map(|r| &r["id"]).collect();
     let report = call(&mut e, "run", "case.run", json!({"ids":ids}));
-    let mut passed = 0;
-    for (item, r) in list.iter().zip(report["cases"].as_array().unwrap()) {
+    let results = report["cases"].as_array().unwrap();
+    assert_eq!(results.len(), ids.len());
+    for (item, r) in list.iter().zip(results) {
         assert_eq!(item["id"], r["id"]);
-        if item["coverage"] == "executable" {
-            assert_eq!(r["status"], "passed", "{r}");
-            passed += 1
-        } else {
-            assert_eq!(r["status"], "uncovered")
-        }
+        assert_eq!(item["coverage"], "executable", "{item}");
+        assert_eq!(r["status"], "passed", "{} {}", r["id"], r["diff"]);
+        let n = r["actual"].as_array().map_or(1, Vec::len);
+        assert_eq!(n, initial[r["id"].as_str().unwrap()], "{}", r["id"]);
+        assert_eq!(r["diff"], json!([]));
     }
-    assert_eq!(
-        passed,
-        include_str!("../cases/regression.jsonl").lines().count()
+}
+#[test]
+fn scenarios_run_in_isolation_and_inline_cases_stay_read_only() {
+    let mut e = Engine::study();
+    call(&mut e, "start", "game.create", create(seed(42), "A"));
+    let before = view(&mut e, "A");
+    let r = call(
+        &mut e,
+        "run",
+        "case.run",
+        json!({"ids":["M16","K22","M16"]}),
     );
-    assert!(passed >= 128)
+    assert_eq!(r["cases"][0], r["cases"][2]);
+    assert!(r["cases"][0]["actual"].as_array().unwrap().len() >= 4);
+    assert_eq!(
+        r["cases"][1]["actual"][1]["checks"][0]["code"],
+        "EMPTY_GANG"
+    );
+    for method in ["fixture.round", "fixture.group", "game.act"] {
+        let bad = query(
+            &mut e,
+            "inline",
+            "case.run",
+            json!({"case":{
+                "id":"M16","method":method,"params":{},"expect":{"ok":true}
+            }}),
+        );
+        assert_eq!(bad["error"]["code"], "UNKNOWN_METHOD");
+    }
+    let r = call(
+        &mut e,
+        "diff",
+        "case.run",
+        json!({"case":{
+            "id":"wrong","method":"rules.tiles","params":{"indicator":"4b"},"expect":{"lai":"4b"}
+        }}),
+    );
+    assert_eq!(r["cases"][0]["status"], "failed");
+    assert_eq!(
+        r["cases"][0]["diff"],
+        json!([{"path":"$.lai","expected":"4b","actual":"5b"}])
+    );
+    assert_eq!(view(&mut e, "A"), before);
+}
+#[test]
+fn e02_discard_analysis_respects_last_replacement() {
+    let mut game = Engine::study();
+    let mut position = json!({
+        "ruleset":RULESET, "viewer":"A", "actor":"A", "phase":"turn",
+        "indicator":"4b","wall_left":14,"melds":{"A":[]},
+        "hand":["3b","5z","5b","1w","2w","3w","4w","5w","6w","7t","8t","9t","8w","8w"]
+    });
+    let options = |g: &mut Engine, p: &Value| {
+        let result = call(g, "options", "analysis.discards", json!({"position":p}));
+        result["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["action"]["type"] == "dan_gang")
+            .count()
+    };
+    assert_eq!(options(&mut game, &position), 3);
+    position["wall_left"] = json!(13);
+    assert_eq!(options(&mut game, &position), 3);
+    let candidates = json!([
+        {"type":"discard","tile":"1w"},
+        {"type":"dan_gang","tile":"3b","replace":false},
+        {"type":"dan_gang","tile":"5b","replace":false},
+        {"type":"dan_gang","tile":"5z","replace":false}
+    ]);
+    let result = call(
+        &mut game,
+        "mixed",
+        "analysis.discards",
+        json!({"position":position,"actions":candidates}),
+    );
+    let actions: Vec<_> = result["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| &o["action"])
+        .collect();
+    assert_eq!(json!(actions), candidates);
+    let bad = query(
+        &mut game,
+        "candidate",
+        "analysis.discards",
+        json!({
+            "position":position,"actions":[{"type":"dan_gang","tile":"3b","replace":true}]
+        }),
+    );
+    assert_eq!(bad["error"]["code"], "INVALID_PARAMS");
+
+    // E02 补后只剩特殊牌，舍牌分析与行牌端都只给出不补的单张杠。
+    position["melds"]["A"] =
+        json!(["1z", "2z", "3z", "4z"].map(|tile| {
+            json!({"type":"peng","tiles":[tile,tile,tile],"from":"B","take":tile})
+        }));
+    position["hand"] = json!(["3b", "5z"]);
+    position["drawn"] = json!({"tile":"3b","source":"replacement"});
+    let result = call(
+        &mut game,
+        "forced",
+        "analysis.discards",
+        json!({"position":position}),
+    );
+    let actions: Vec<_> = result["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| &o["action"])
+        .collect();
+    assert_eq!(
+        json!(actions),
+        json!([
+            {"type":"dan_gang","tile":"3b","replace":false},
+            {"type":"dan_gang","tile":"5z","replace":false}
+        ])
+    );
 }
 #[test]
 fn partial_info_and_discard_counts() {

@@ -79,24 +79,39 @@ impl Fan {
         }
     }
 }
-// 行牌中只采用公开已取得的固定番。未成和的番种、点炮和自摸均不预支。
+pub(crate) fn fixed_fan(p: &Position, s: Seat) -> u32 {
+    let mut fan = Fan::default();
+    fan.fixed(p, s, false);
+    fan.total
+}
+// M16 行牌中按公开信息计庄家 1 番，不推测硬和、来牌来源或和牌番种。
+// 和牌结算时仍由 Fan::fixed 按大小和另行决定是否计庄家番。
+pub(crate) fn push_fan(p: &Position, s: Seat) -> u32 {
+    fixed_fan(p, s) + u32::from(p.dealer == Some(s))
+}
+
 pub(crate) fn push_obligation(p: &Position, s: Seat, held_pi: usize) -> bool {
     if held_pi == 0 {
         return false;
     }
-    let fixed = per_seat(|x| {
-        let mut f = Fan::default();
-        f.fixed(p, x, false);
-        f.total
-    });
+    let fixed = per_seat(|x| push_fan(p, x));
     let gold = s
         .others()
         .into_iter()
         .any(|a| a.others().into_iter().all(|b| fixed[&a] + fixed[&b] >= 10));
-    gold && s.others().into_iter().any(|other| {
-        let pair = fixed[&s] + fixed[&other];
-        pair < 6 && pair + held_pi as u32 >= 6
-    })
+    // 八.1(7)⑥ 的解除条件覆盖全桌，缺番的两家可以都与持皮者无关。
+    gold && SEATS
+        .into_iter()
+        .any(|a| a.others().into_iter().any(|b| fixed[&a] + fixed[&b] < 6))
+}
+
+// 只复核已有机会却留皮的选手。缺番双方均留皮时共同承包，
+// 不要求其中一方能独自补足缺口。
+pub(crate) fn push_liability(p: &Position, s: Seat) -> bool {
+    let own = push_fan(p, s);
+    s.others()
+        .into_iter()
+        .any(|other| own + push_fan(p, other) < 6)
 }
 
 pub(crate) struct Judgment {

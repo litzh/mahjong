@@ -271,10 +271,59 @@ fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
                 | "jia_gang_pending"
                 | "meld"
                 | "window_closed"
+                | "withdraw_claim"
                 | "settled"
                 | "ended"
         ) {
             return Err(invalid("未知事件"));
+        }
+        if k == "withdraw_claim" && name == "claims" {
+            // 六.4、十.7–9。只有明确记录的现场报牌才涉及裁判判罚。
+            let seat: Seat = parse(&e["seat"])?;
+            let reported: Action = parse(&e["reported"])?;
+            let Some(src) = pending else {
+                missing = Some(unknown(name, "缺少报牌对应的待决牌"));
+                continue;
+            };
+            if src.from == seat {
+                return Ok(issue(name, "CLAIM_SOURCE", &path));
+            }
+            if reported == Action::Hu && e["before_take"] != true {
+                // 取回和牌张后才发现错误，须能从报和时的局面证实不能和。
+                // 仅当片段从该待决牌开始时，才有完整的起点快照可用。
+                if e["before_take"] == false && i == 0 && p.seat() == Some(seat) {
+                    let kind = if rob {
+                        Origin::QiangGang
+                    } else {
+                        Origin::DianPao
+                    };
+                    let result = analysis::run(
+                        "analysis.hu",
+                        &json!({
+                            "position":p,"tile":src.tile,"source":{"type":kind,"from":src.from}
+                        }),
+                    )?;
+                    if result["can_hu"] == false {
+                        let mut report = issue(name, "FALSE_HU", &path);
+                        report["details"] = json!({"penalty":600,"reasons":result["reasons"]});
+                        return Ok(report);
+                    }
+                }
+                missing = Some(unknown(name, "需确认是否已取回和牌张及报和时的牌局"));
+                continue;
+            }
+            if e["before_play"] != true || e["within_window"] != true {
+                missing = Some(unknown(name, "需要裁判核对改报时间和场况"));
+                continue;
+            }
+            let code = match reported {
+                Action::Chi { .. } => "EMPTY_CHI",
+                Action::Peng => "EMPTY_PENG",
+                Action::DianGang => "EMPTY_GANG",
+                Action::Hu => "EMPTY_HU",
+                _ => return Err(invalid("非舍牌响应")),
+            };
+            return Ok(issue(name, code, &path));
         }
         let mut add = vec![];
         if k == "indicator" {

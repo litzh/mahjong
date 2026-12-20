@@ -44,24 +44,82 @@ struct Search<'a> {
     natural: [u8; 34],
     result: Shapes,
 }
-impl Search<'_> {
-    fn assign(&mut self, c: [u8; 34], chosen: &mut Vec<Tile>, start: u8) {
-        if chosen.len() == self.result.lai_count {
-            self.check(c, chosen);
-            return;
+fn assign(
+    mapping: Mapping,
+    count: usize,
+    c: [u8; 34],
+    chosen: &mut Vec<Tile>,
+    visit: &mut impl FnMut([u8; 34], &[Tile]),
+) {
+    if chosen.len() == count {
+        visit(c, chosen);
+        return;
+    }
+    let start = chosen.last().map_or(0, |t| t.0);
+    for i in start..34 {
+        let t = Tile(i);
+        if mapping.pi.contains(&t) {
+            continue;
         }
-        for i in start..34 {
-            let t = Tile(i);
-            if self.mapping.pi.contains(&t) {
-                continue;
-            }
-            let mut next = c;
-            next[i as usize] += 1;
-            chosen.push(t);
-            self.assign(next, chosen, i);
-            chosen.pop();
+        let mut next = c;
+        next[i as usize] += 1;
+        chosen.push(t);
+        assign(mapping, count, next, chosen, visit);
+        chosen.pop();
+    }
+}
+fn valid_jiang(pair: Tile, natural: &[u8; 34], mapping: Mapping) -> bool {
+    pair.is_jiang() && (natural[pair.index()] != 0 || pair == mapping.lai)
+}
+
+// 局部题限定待解释的面子、将牌或单张代牌，不允许借整手其他牌重组。
+pub(crate) fn group(p: &crate::Value) -> crate::Result<crate::Value> {
+    use crate::{invalid, parse, string};
+    use serde_json::json;
+    crate::fields(p, &["indicator", "kind", "tiles", "as"])?;
+    let mapping = Mapping::new(parse(&p["indicator"])?);
+    let tiles: Vec<Tile> = parse(&p["tiles"])?;
+    let requested: Option<Vec<Tile>> = p.get("as").map(parse).transpose()?;
+    let kind = string(p, "kind")?;
+    let size = match kind {
+        "tile" => 1,
+        "pair" => 2,
+        "meld" => 3,
+        _ => return Err(invalid("未知牌组")),
+    };
+    if tiles.len() != size {
+        return Err(invalid("局部牌组张数错误"));
+    }
+    let mut natural = [0; 34];
+    let mut count = 0;
+    for &t in &tiles {
+        if t == mapping.lai {
+            count += 1
+        } else {
+            natural[t.index()] += 1
         }
     }
+    let mut options = vec![];
+    if !tiles.iter().any(|t| mapping.pi.contains(t)) {
+        assign(mapping, count, natural, &mut vec![], &mut |c, chosen| {
+            if requested.as_deref().is_some_and(|q| q != chosen) {
+                return;
+            }
+            let valid = match kind {
+                "meld" => split(c),
+                "pair" => {
+                    Tile::all().any(|t| c[t.index()] == 2 && valid_jiang(t, &natural, mapping))
+                }
+                _ => true,
+            };
+            if valid {
+                options.push(json!({"as":chosen,"hard":chosen.iter().all(|&x|x==mapping.lai)}))
+            }
+        });
+    }
+    Ok(json!({"valid":!options.is_empty(),"options":options}))
+}
+impl Search<'_> {
     fn check(&mut self, mut c: [u8; 34], chosen: &[Tile]) {
         let all = Tile::all()
             .filter(|t| c[t.index()] > 0)
@@ -87,7 +145,7 @@ impl Search<'_> {
                     peng = true
                 }
                 // 两张非将癞子不能凭空组成 258 将。
-                if t.is_jiang() && (self.natural[i] != 0 || t == self.mapping.lai) {
+                if valid_jiang(t, &self.natural, self.mapping) {
                     pair = true
                 }
             }
@@ -158,6 +216,12 @@ pub(crate) fn solve(mapping: Mapping, hand: &[Tile], melds: &[Meld]) -> Shapes {
         natural,
         result,
     };
-    search.assign(natural, &mut vec![], 0);
+    assign(
+        mapping,
+        search.result.lai_count,
+        natural,
+        &mut vec![],
+        &mut |c, chosen| search.check(c, chosen),
+    );
     search.result
 }

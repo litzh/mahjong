@@ -155,7 +155,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | 动作 | 额外字段 | 可用阶段及含义 |
 | --- | --- | --- |
 | `discard` | `tile` | `opening` 锁定首打，或 `turn` 打普通牌。映射已知时特殊牌必须用 `dan_gang` |
-| `dan_gang` | `tile,replace` | `turn` 或 `opening_choice`。红中、皮子、癞子单张杠。`replace` 必须为布尔值，否表示不补、结束回合。首打仅允许操作已锁定的牌 |
+| `dan_gang` | `tile,replace` | `turn` 或 `opening_choice`。红中、皮子、癞子单张杠。`replace` 必须为布尔值，否表示不补、结束回合。首打仅允许操作已锁定的牌。出牌时始终可选 `replace:false`，包括推金和下雨期间。E02 墙余 13 张时只能传 `false`，即使还有普通牌也可打特殊牌 |
 | `an_gang` | `tile` | `turn`，四张同牌暗杠 |
 | `jia_gang` | `tile` | `turn`，对原碰发起加杠，先进入 `rob` |
 | `chi` | `use` | `claim`，手中取出两张牌，按升序传，如 `["2w","3w"]`，不含桌上来牌 |
@@ -163,7 +163,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `hu` | 无 | `turn`、`hai_di` 自摸和，或 `claim`、`rob` 报和 |
 | `pass` | 无 | `claim`、`rob` 放弃本次响应，或 `hai_di` 放弃本次自摸和 |
 
-`game.act` 提交 `game_id,expect_rev,seat,action`，用于当前一名行牌人。单张杠不补也照常计番，无人可认领。首打特殊牌暂按[设计稿第 7 节](引擎设计.md)处理。
+`game.act` 提交 `game_id,expect_rev,seat,action`，用于当前一名行牌人。单张杠不补也照常计番，无人可认领。不补后由下家摸牌。动作成功仍须另查下雨和推金责任。首打特殊牌暂按[设计稿第 7 节](引擎设计.md)处理。
 
 `game.resolve` 提交 `game_id,expect_rev,responses`，用于 `claim`、`rob`。键必须恰好为来源以外的三个座位，值各为一个动作。可选 `timed_out` 列出上层超时判过的座位，其动作须为 `pass`。缺席位、错版本、格式错误整批拒绝。格式正确但资格不符的响应视作过，结果中 `rejected` 按座位列出原因，限上层分别转告本人。按 W01–W14 裁决，不按键顺序裁决。
 
@@ -231,6 +231,8 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 响应为 `{status,checks}`。每个检查项有 `name,status`，可附 `code,path,details,missing`。任何一项出现明确矛盾为 `invalid`。没有矛盾但仍缺依据为 `unknown`。请求的项目都可证实才为 `valid`。例如 `copies` 检查已录入的牌是否超四张，仅对这些牌负责。完整片段中已知的冲突不因其他信息缺失而被忽略。
 
+`claims` 还可校验人工录入的现场撤报记录，如 `{"rev":1,"type":"withdraw_claim","seat":"A","reported":{"type":"dian_gang"},"within_window":true,"before_play":true}`。后两项分别指仍在报牌时间内、尚未继续摸打且场况未变。及时撤报按原动作报告 `EMPTY_CHI`、`EMPTY_PENG`、`EMPTY_GANG` 或 `EMPTY_HU`。报和另传 `before_take` 表示是否在取回和牌张前纠正。已取回时，若以报和者视角提供报和时的待决局面，且首条事件即撤报，能证实不能和才报告 `FALSE_HU` 与 `details.penalty=600`。证据不足返回 `unknown`。这些记录只供离线复核。对局拒绝无资格的响应时不会生成撤报事件，也不自动扣罚。
+
 下例中一张红中已作指示牌，不可能再有四张红中杠。
 
 ```jsonl
@@ -280,7 +282,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | 方法 | 请求补充字段 | 计算范围 |
 | --- | --- | --- |
 | `analysis.hu` | `tile,source`，可选 `events` 为截至局面的可见历史，另返回 `history_check` 校验结果 | 假设来牌时填来牌前的手牌。若实际来牌已在 `pending` 或 `drawn`，直接使用该张，不再添加。返回判定和已知分值。无法证明的下雨责任或全求人豁免保留为未知 |
-| `analysis.discards` | 可选 `actions` 限定候选动作 | 本人摸打阶段，`hand` 包含刚摸入的牌。默认比较所有普通出牌和单张杠不补。返回 `options` 数组，每项为 `{action,waits}`，含义同上 |
+| `analysis.discards` | 可选 `actions` 限定候选动作 | 本人摸打阶段，`hand` 包含刚摸入的牌。比较普通出牌与 `replace:false` 的单张杠。墙余 13 张时仍保留手中每一种特殊牌作为候选。返回 `options` 数组，每项为 `{action,waits}`，含义同上 |
 
 比较舍牌时，把打出的牌移到相应公开区域，未见数不因从手中移出而增加。按无人认领、下一次来牌前各家明牌暂不变化来比较。单张杠补牌、普通杠等动作需要新信息，不能当成确定的单步舍牌。缺少必要条件时，整体分析给出 `missing`，不把未知局面返回成空听牌列表。
 
@@ -304,6 +306,8 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `lines` 中每一笔 | `seat,fan,items,base,multiplier,amount`。分列番数与明细、基本分、最终适用的倍数和承包分摊前应付额。直接金顶无对应数值时 `fan:null` |
 | `liability` 中每一项 | `seat,kind,reason`，分别为责任者、承包或陪包、触发原因。同一责任者即使有多个原因也只参与分摊一次 |
 | `delta` | A、B、C、D 四个座位到分值的映射，收入为正、支出为负，精确相加为零 |
+
+M16 只按公开的开口、杠和庄家 1 番检查推金，不预加硬和、自摸、点炮或番种。只有全桌每两家均满 6 番才能停止推金。打出皮子并选择 `replace:false` 时，`game.act` 正常成功。若本可继续补牌推金，留皮导致终局缺番时仍要承包。若缺番双方有机会却均留皮，且终局仍缺番，`liability` 分别列出两条 `kind:"cheng_bao"`、`reason:"tui_jin"` 的记录。`delta` 按实际承包人数平分总额。
 
 R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段为下列对象。这里仅展示字段值。
 
@@ -329,7 +333,9 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 
 `case.list` 接收可选 `prefix`，返回 `cases`，每项含 `id,title,coverage`。编号沿用 v0.4。`case.run` 接收 `ids` 或单个内联 `case`，二选一。每条返回 `id,status,actual,diff`，状态为 `passed`、`failed`、`uncovered`。内联用例指定 `method,params,expect`，只允许无副作用的校验、分析或映射方法。断言按字段子集比较，对数组要求顺序和长度一致。失败的 `diff` 项给出 `path,expected,actual`。
 
-下例只断言翻红中产生的皮子和癞子。内置目录包含 225 个用例编号，其中 128 个已有可执行断言。`case.list` 的 `coverage` 用 `executable` 和 `uncovered` 区分。
+内置目录中 225 个编号的 `coverage` 均为 `executable`，保留 `uncovered` 供将来尚未接入的编号使用。同一编号有多个子例时，`actual` 按数据文件顺序返回数组，差异路径从 `$[0]` 开始。任一子例失败，整个编号返回 `failed`。单个子例直接返回结果对象。
+
+内置的 `fixture.round` 和 `fixture.group` 仅供编译进引擎的子例使用。前者返回独立牌局的初始观测值 `start` 和按步骤编号的 `trace`，后者返回局部代牌是否成立及所有可行解释。二者均不能由内联请求调用。下例只断言翻红中产生的皮子和癞子。
 
 ```jsonl
 {"v":1,"id":"c1","method":"case.run","params":{"case":{"id":"P34-mapping","method":"rules.tiles","params":{"indicator":"5z"},"expect":{"pi":["3z","4z","5z"],"lai":"6z"}}}}
