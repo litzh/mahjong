@@ -17,8 +17,8 @@ use std::{
 };
 use tower_http::services::ServeDir;
 use wuhan_mahjong::{
-    model::Action,
-    table::{Settings, Table},
+    model::{Action, Seats},
+    table::{Player, Settings, Table},
 };
 
 #[derive(Deserialize)]
@@ -26,6 +26,7 @@ use wuhan_mahjong::{
 enum Call {
     New {
         config: Settings,
+        players: Option<Seats<Player>>,
     },
     Import {
         archive: Value,
@@ -111,7 +112,10 @@ impl Store {
     }
     fn call(&mut self, call: Call) -> Result<Value> {
         let table = match call {
-            Call::New { config } => Table::new(new_id(), config)?,
+            Call::New { config, players } => match players {
+                Some(players) => Table::with_players(new_id(), config, players)?,
+                None => Table::new(new_id(), config)?,
+            },
             Call::Import { archive } => Table::restore(new_id(), &archive, None)?,
             Call::Resume { id } => return self.read(&id)?.snapshot(false),
             Call::Step { id, rev, action } => {

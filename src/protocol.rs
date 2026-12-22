@@ -2,6 +2,7 @@ use crate::{game::Game, model::Seat, *};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::json;
 use std::collections::HashMap;
+mod advice;
 
 // serde_json 的 Value 默认保留最后一个同名字段。协议层在所有深度拒绝重复键。
 struct Unique(Value);
@@ -126,7 +127,12 @@ impl Engine {
     }
     fn call(&mut self, method: &str, p: &Value) -> Result<Value> {
         let denied = || error("FORBIDDEN", "当前模式不允许该操作");
-        if !self.study && matches!(method, "replay.load" | "case.list" | "case.run") {
+        if !self.study
+            && matches!(
+                method,
+                "replay.load" | "case.list" | "case.run" | "arena.run"
+            )
+        {
             return Err(denied());
         }
         match method {
@@ -149,6 +155,8 @@ impl Engine {
                 self.game = Some(g);
                 Ok(summary)
             }
+            "ai.decide" | "ai.evaluate" => advice::request(self.game.as_ref(), method, p),
+            "arena.run" => arena::run(p),
             "game.view" | "game.events" | "game.act" | "game.resolve" | "game.random_action"
             | "replay.export" => {
                 let game = self
@@ -177,11 +185,7 @@ impl Engine {
                         game.check_rev(p)?;
                         let s: Seat = parse(&p["seat"])?;
                         let list = game.legal(s);
-                        let i = tiles::choose(
-                            string(p, "bot_seed")?,
-                            1 + 4 * game.rev + s.index() as u64,
-                            list.len(),
-                        )?;
+                        let i = ai::choose(string(p, "bot_seed")?, game.rev, s, list.len())?;
                         Ok(json!({"rev":game.rev,"action":i.map(|i|&list[i])}))
                     }
                     _ => {

@@ -134,6 +134,35 @@ pub struct Source {
     pub from: Option<Seat>,
 }
 impl Source {
+    pub(crate) fn current(
+        phase: Phase,
+        drawn: Option<Drawn>,
+        pending: Option<Pending>,
+    ) -> Option<(Tile, Self)> {
+        if let Some(d) = drawn {
+            return Some((
+                d.tile,
+                Source {
+                    kind: d.source.origin(),
+                    from: None,
+                },
+            ));
+        }
+        pending.map(|v| {
+            (
+                v.tile,
+                Source {
+                    kind: if phase == Phase::Rob {
+                        Origin::QiangGang
+                    } else {
+                        Origin::DianPao
+                    },
+                    from: Some(v.from),
+                },
+            )
+        })
+    }
+
     pub fn valid(self, seat: Seat) -> bool {
         self.from != Some(seat)
             && self.from.is_some() == matches!(self.kind, Origin::DianPao | Origin::QiangGang)
@@ -190,6 +219,18 @@ pub enum Action {
     DianGang,
     Hu,
     Pass,
+}
+
+impl Action {
+    pub(crate) fn requires_replacement(&self) -> bool {
+        matches!(
+            self,
+            Self::DanGang { replace: true, .. }
+                | Self::AnGang { .. }
+                | Self::JiaGang { .. }
+                | Self::DianGang
+        )
+    }
 }
 
 // 缺席位与显式 [] 分开存储。全知手牌和牌墙不属于 Position。
@@ -274,6 +315,24 @@ impl Position {
             _ => false,
         };
         exists && !self.partial.contains(&format!("{k}.{s:?}"))
+    }
+    pub(crate) fn gang_counts(&self, s: Seat) -> (usize, usize) {
+        let map = self.mapping().expect("已公开指示牌");
+        let singles = self.single(s);
+        let pi = singles
+            .iter()
+            .filter(|&&t| map.pi.contains(&t) && (t != crate::tiles::RED || self.rules.qi_pi_red))
+            .count();
+        // 红中即使不计七皮，仍只在十杠中计一个杠。
+        let mut total = singles.len() + singles.iter().filter(|&&t| t == map.lai).count();
+        for m in self.groups(s) {
+            total += match m.kind {
+                Kind::AnGang => 2,
+                Kind::JiaGang | Kind::DianGang => 1,
+                _ => 0,
+            }
+        }
+        (pi, total)
     }
     pub fn openings(&self, s: Seat) -> usize {
         self.groups(s).iter().filter(|m| m.open()).count()

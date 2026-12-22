@@ -192,7 +192,7 @@ fn combine(left: &Entries, right: &Entries, sets: u8, limit: u8) -> Entries {
     table.entries
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Routes {
     normal: Option<i8>,
     special_258: Option<i8>,
@@ -202,7 +202,23 @@ pub(crate) struct Routes {
     feng_yi_se: Option<i8>,
 }
 
-#[derive(Serialize)]
+impl Routes {
+    pub(crate) fn nearest_big_hand(&self) -> Option<i8> {
+        [
+            self.peng_peng_hu,
+            self.jiang_yi_se,
+            self.feng_yi_se,
+            self.qing_yi_se.w,
+            self.qing_yi_se.b,
+            self.qing_yi_se.t,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
+#[derive(Debug, Serialize)]
 struct Qing {
     w: Option<i8>,
     b: Option<i8>,

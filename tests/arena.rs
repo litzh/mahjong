@@ -1,0 +1,288 @@
+use serde_json::{Value, json};
+use wuhan_mahjong::{Engine, RULESET, arena};
+
+fn control() -> Value {
+    json!({
+        "ruleset":RULESET,"rules":{"guo_shui":"same_tile","pi_fan":0},
+        "candidate":{"level":0,"perception":{"level":1}},
+        "baseline":{"level":0,"perception":{"level":1}},
+        "opponents":[{"level":1},{"level":0,"perception":{"level":0}},{"level":1,"perception":{"level":2}}],
+        "wall_seeds":["42","43"],"bot_seed":"17","records":"all"
+    })
+}
+
+fn call(e: &mut Engine, method: &str, params: Value) -> Value {
+    let mut r = e.request(json!({"v":1,"id":method,"method":method,"params":params}));
+    assert!(r["result"].is_object(), "{method} {:?}", r["error"]);
+    r["result"].take()
+}
+
+#[test]
+fn study_only_and_invalid_experiments_fail_before_play() {
+    let request = json!({"v":1,"id":"bench","method":"arena.run","params":control()});
+    assert_eq!(
+        Engine::play().request(request)["error"]["code"],
+        "FORBIDDEN"
+    );
+    for (field, value) in [
+        ("ruleset", json!("unknown")),
+        ("rules", json!({"pi_fan":3})),
+        ("rules", Value::Null),
+        ("candidate", json!({"level":4})),
+        ("baseline", json!({"level":2,"perception":{"level":5}})),
+        ("opponents", json!([{"level":0},{"level":1}])),
+        ("opponents", json!([{"level":1},{"level":1},[1]])),
+        ("wall_seeds", json!([])),
+        ("wall_seeds", json!(["42", "42"])),
+        ("wall_seeds", json!(["042"])),
+        ("wall_seeds", json!([42])),
+        ("bot_seed", json!("-1")),
+        ("rotation", json!("fixed")),
+        ("dealer_schedule", json!("random")),
+        ("previous_jin_ding", json!("A")),
+        ("workers", json!(0)),
+        ("timing", json!(1)),
+        ("records", json!("some")),
+        ("game_id", json!("current")),
+    ] {
+        let mut p = control();
+        p[field] = value;
+        assert_eq!(
+            arena::run(&p).unwrap_err()["code"],
+            "INVALID_PARAMS",
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn self_play_rotates_all_seats_and_reproduces_across_workers() {
+    let report = arena::run(&control()).unwrap();
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["failures"], json!([]));
+    assert!(report.get("timing").is_none());
+    let s = &report["summary"];
+    assert_eq!(s["games"], 16);
+    assert_eq!(s["pairs"], 8);
+    assert_eq!(s["candidate"], s["baseline"]);
+    assert_eq!(s["candidate"]["dealer"]["games"], 2);
+    assert_eq!(s["candidate"]["non_dealer"]["games"], 6);
+    assert_eq!(s["paired"]["samples"], 2);
+    assert_eq!(s["paired"]["ci95"], json!([0., 0.]));
+    assert_eq!(s["quality"]["diverging_pairs"], 0);
+    assert_eq!(s["quality"]["verified_replays"], 16);
+    let records = report["records"].as_object().unwrap();
+    assert_eq!(records.len(), 16);
+    for (i, dealer) in ["A", "B"].into_iter().enumerate() {
+        let g = &report["seeds"][i];
+        assert_eq!(g["dealer"], dealer);
+        let initial = &records[&format!("{}-A-candidate", i + 1)]["initial"];
+        assert_eq!(initial["seed"], g["wall_seed"]);
+        assert_eq!(initial["dealer"], dealer);
+        assert_eq!(initial["rules"], report["config"]["rules"]);
+        assert_eq!(initial["rules"]["pi_fan"], 0);
+        assert_eq!(initial["rules"]["guo_shui"], "same_tile");
+        for (k, seat) in ["A", "B", "C", "D"].into_iter().enumerate() {
+            let p = &g["pairs"][k];
+            assert_eq!(p["target"], seat);
+            assert!(p["first_difference"].is_null());
+            assert_eq!(p["delta"], json!({"num":0,"den":1}));
+            let a = &records[p["candidate"]["id"].as_str().unwrap()];
+            let b = &records[p["baseline"]["id"].as_str().unwrap()];
+            assert!(a == b && &a["initial"] == initial);
+            let steps = a["steps"].as_array().unwrap();
+            let end = steps.last().unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap();
+            assert_eq!(end["outcome"]["delta"][seat], p["candidate"]["net"]);
+            let decisions: usize = steps
+                .iter()
+                .map(|step| match step["params"]["responses"].as_object() {
+                    Some(m) => {
+                        assert_eq!(m.len(), 3);
+                        3
+                    }
+                    None => 1,
+                })
+                .sum();
+            assert_eq!(p["candidate"]["decisions"], decisions);
+        }
+    }
+
+    let mut rerun = report["config"].clone();
+    rerun["workers"] = json!(2);
+    rerun["timing"] = json!(true);
+    rerun["records"] = json!("none");
+    let again = arena::run(&rerun).unwrap();
+    for field in ["experiment_id", "seeds", "summary", "versions"] {
+        assert_eq!(report[field], again[field], "{field}");
+    }
+    assert_eq!(again["records"], json!({}));
+    for arm in ["candidate", "baseline"] {
+        let n: u64 = again["timing"][arm]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(s[arm]["decisions"], n);
+    }
+}
+
+fn points(q: &Value) -> f64 {
+    q["num"].as_f64().unwrap() / q["den"].as_f64().unwrap()
+}
+
+#[test]
+fn example_is_isolated_and_its_largest_gap_can_be_replayed_and_recomputed() {
+    let mut e = Engine::study();
+    let start = include_str!("../examples/play.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let game = e.line(start.as_bytes())["result"]["game_id"].clone();
+    let view = json!({"game_id":game,"viewer":"A"});
+    let before = call(&mut e, "game.view", view.clone());
+    let report = e.line(include_bytes!("../examples/arena.jsonl"))["result"].take();
+    assert_eq!(report["status"], "ok");
+    assert_eq!(call(&mut e, "game.view", view), before);
+    let s = &report["summary"];
+    assert_eq!(s["quality"]["illegal_actions"], 0);
+    assert_eq!(s["quality"]["verified_replays"], 16);
+    let mut differences = vec![];
+    let mut pairs = vec![];
+    for g in report["seeds"].as_array().unwrap() {
+        let mut sum = 0.;
+        for pair in g["pairs"].as_array().unwrap() {
+            let diff = points(&pair["candidate"]["net"]) - points(&pair["baseline"]["net"]);
+            assert!((points(&pair["delta"]) - diff).abs() < 1e-9);
+            sum += diff;
+            pairs.push(pair);
+        }
+        assert!((sum / 4. - g["mean_delta"].as_f64().unwrap()).abs() < 1e-9);
+        differences.push(sum / 4.);
+    }
+    let avg = differences.iter().sum::<f64>() / differences.len() as f64;
+    assert!((avg - s["paired"]["mean_delta"].as_f64().unwrap()).abs() < 1e-9);
+    assert!(
+        (avg - s["candidate"]["mean_net"].as_f64().unwrap()
+            + s["baseline"]["mean_net"].as_f64().unwrap())
+        .abs()
+            < 1e-9
+    );
+    let max = pairs
+        .iter()
+        .map(|p| points(&p["delta"]).abs())
+        .fold(0., f64::max);
+    let pair = pairs
+        .iter()
+        .find(|p| points(&p["delta"]).abs() == max)
+        .unwrap();
+    let records = report["records"].as_object().unwrap();
+    assert_eq!(records.len(), 2);
+    let diff = &pair["first_difference"];
+    assert_ne!(diff["candidate"], diff["baseline"]);
+    let mut prefix = None;
+    for arm in ["candidate", "baseline"] {
+        let record = &records[pair[arm]["id"].as_str().unwrap()];
+        let mut fork = Engine::study();
+        call(
+            &mut fork,
+            "replay.load",
+            json!({"game_id":"fork","record":record,"until_rev":diff["rev"]}),
+        );
+        let view = call(
+            &mut fork,
+            "game.view",
+            json!({"game_id":"fork","viewer":pair["target"]}),
+        );
+        if let Some(other) = prefix {
+            assert_eq!(view, other);
+        }
+        prefix = Some(view);
+        let choice = call(
+            &mut fork,
+            "ai.decide",
+            json!({"game_id":"fork","seat":pair["target"],"expect_rev":diff["rev"],
+            "profile":report["config"][arm],"bot_seed":report["config"]["bot_seed"]}),
+        );
+        assert_eq!(choice["action"], diff[arm]);
+    }
+
+    let round = &pair["candidate"];
+    check_progress(
+        round,
+        &pair["target"],
+        &records[round["id"].as_str().unwrap()],
+    );
+}
+
+// 用完整座位视角的独立分来源分析复核进度，零向听本身不算有效听牌。
+fn check_progress(round: &Value, target: &Value, record: &Value) {
+    let progress = &round["progress"];
+    let rev = progress["first_live_wait"]["rev"].as_u64().unwrap();
+    let events = record["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(rev as usize)
+        .flat_map(|step| step["events"].as_array().unwrap())
+        .filter(|event| event["seat"] == *target);
+    let open = events
+        .clone()
+        .find(|event| event["type"] == "meld" && event["meld"]["type"] != "an_gang")
+        .unwrap();
+    assert_eq!(progress["first_open"]["rev"], open["rev"]);
+    let discards = events
+        .filter(|event| {
+            event["type"] == "discard" || (event["type"] == "dan_gang" && event["replace"] == false)
+        })
+        .count();
+    assert_eq!(progress["first_live_wait"]["discards"], discards);
+    let mut at_wait = Engine::study();
+    call(
+        &mut at_wait,
+        "replay.load",
+        json!({"game_id":"wait","record":record,"until_rev":rev}),
+    );
+    let v = call(
+        &mut at_wait,
+        "game.view",
+        json!({"game_id":"wait","viewer":target}),
+    );
+    let waits = call(
+        &mut at_wait,
+        "analysis.waits",
+        json!({"position":v["position"]}),
+    );
+    assert!(waits["waits"].as_array().unwrap().iter().any(|w| {
+        w["unseen"].as_u64().unwrap() > 0
+            && w["by_source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["can_hu"] == true)
+    }));
+}
+
+#[test]
+fn intermediate_control_preserves_the_level_in_a_mixed_arena() {
+    let requests: Vec<Value> = include_str!("../examples/arena-l3.jsonl")
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let mut control = requests[0]["params"].clone();
+    control["wall_seeds"] = json!(["7001"]);
+    control["timing"] = json!(false);
+    let report = arena::run(&control).unwrap();
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["config"]["candidate"]["level"], 3);
+    assert_eq!(report["config"]["candidate"]["strategy"], "heuristic");
+    assert_eq!(report["config"]["opponents"][1]["level"], 2);
+    assert_eq!(report["config"]["opponents"][2]["level"], 3);
+    assert_eq!(report["summary"]["quality"]["verified_replays"], 8);
+    assert_eq!(report["summary"]["quality"]["diverging_pairs"], 0);
+    assert_eq!(report["summary"]["paired"]["mean_delta"], 0.);
+}

@@ -11,6 +11,7 @@ import {
   order,
   player,
   score,
+  seatStrategy,
   tileName,
   wind,
 } from './model'
@@ -71,6 +72,8 @@ function SeatInfo({ t, s, idx, active }: { t: Table; s: Seat; idx: number; activ
       title={
         wind(s) +
         '家 · ' +
+        seatStrategy(t, s) +
+        ' · ' +
         p.hand_sizes[s] +
         ' 张手牌 · ' +
         p.open_meld_count[s] +

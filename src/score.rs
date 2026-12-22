@@ -381,6 +381,14 @@ pub(crate) fn judge(
 }
 
 // 途中结算只按所选的癞子和未开口倍数计算，不产生跨副的和牌金顶。
+pub(crate) fn closed_for_multiplier(p: &Position, seat: Seat) -> bool {
+    if p.rules.closed_by_openings_only {
+        p.openings(seat) == 0
+    } else {
+        p.groups(seat).is_empty() && p.single(seat).is_empty()
+    }
+}
+
 fn multiplier(p: &Position, w: Seat, s: Seat, gold: bool, interim: bool) -> i32 {
     let mode = p.rules.interim_multiplier;
     if interim && mode == InterimMultiplier::None {
@@ -393,13 +401,7 @@ fn multiplier(p: &Position, w: Seat, s: Seat, gold: bool, interim: bool) -> i32 
     if interim && mode == InterimMultiplier::Lai {
         return bonus;
     }
-    let closed = |seat| {
-        if p.rules.closed_by_openings_only {
-            p.openings(seat) == 0
-        } else {
-            p.groups(seat).is_empty() && p.single(seat).is_empty()
-        }
-    };
+    let closed = |seat| closed_for_multiplier(p, seat);
     let penalty = if w.others().into_iter().all(closed) {
         4
     } else if closed(s) {

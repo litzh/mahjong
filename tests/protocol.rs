@@ -887,6 +887,9 @@ fn shuffle_reference_vectors() {
 fn runnable_examples() {
     for (mut e, lines) in [
         (Engine::play(), include_str!("../examples/play.jsonl")),
+        (Engine::play(), include_str!("../examples/ai.jsonl")),
+        (Engine::play(), include_str!("../examples/l3.jsonl")),
+        (Engine::play(), include_str!("../examples/perception.jsonl")),
         (Engine::study(), include_str!("../examples/study.jsonl")),
     ] {
         for line in lines.lines() {

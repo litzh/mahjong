@@ -152,6 +152,12 @@ impl Rules {
             AllWait::Off => false,
         }
     }
+    // 结束本轮时手里仍有皮子，是否需复核本次推金责任。
+    pub(crate) fn review_retained_pi(self, played_pi: bool, can_replace: bool) -> bool {
+        self.tui_jin_liability != TuiJinLiability::Off
+            && !(played_pi
+                && (!can_replace || self.tui_jin_liability == TuiJinLiability::EndWithPiExempt))
+    }
     pub(crate) fn rain_tile(self, m: Mapping, suit: u8, t: Tile) -> bool {
         t.suit() == suit
             && (!m.special(t)

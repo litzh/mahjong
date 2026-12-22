@@ -1,0 +1,1 @@
+{"v":1,"id":"compare","method":"arena.run","params":{"ruleset":"wuhan-2025-v0.4","rules":{},"candidate":{"level":2},"baseline":{"level":1},"opponents":[{"level":1},{"level":1},{"level":1}],"wall_seeds":["42","43"],"bot_seed":"991","rotation":"all_seats","dealer_schedule":"round_robin","previous_jin_ding":null,"workers":2,"records":"representative"}}

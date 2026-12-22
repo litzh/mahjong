@@ -1,0 +1,168 @@
+import { useState } from 'react'
+import { Bot } from 'lucide-react'
+import { Tile } from './Art'
+import { type Action, type Analysis, type Candidate, type Progress, label, seats, tileName, wind } from './model'
+
+function describe(a: Action) {
+  if (a.use) return '吃 ' + a.use.map(tileName).join('、')
+  if (!a.tile) return label(a)
+  const tile = tileName(a.tile)
+  if (a.type === 'dan_gang') return a.replace ? '杠' + tile + '补牌' : '打' + tile + '不补'
+  return label(a) + tile
+}
+const distance = (n: number) => n < 0 ? '已成型' : n + ' 向听'
+const explanations: Record<string, string> = {
+  FIRST_OPEN: '首次开口',
+  NATURAL_PAIR: '保留一对 258 将',
+  SPEND_LAI: '会打出癞子',
+  MISS_RAIN: '漏下雨，有陪包风险',
+  RAIN: '履行下雨义务',
+  RETAIN_PI_RISK: '应推金却留皮，有承包风险',
+  PUSH_PI: '履行推金义务',
+  ROB_RISK: '有被抢杠的风险',
+  FEED_SUIT: '可能给同门两口的对手第三口，有承包风险',
+  FULL_HAND_LIABILITY: '若对手全求人和牌，本手不满足全将豁免',
+  ASSIST_OPPONENT: '新增番数可能让对手硬自摸达到起和或金顶门槛',
+  REDUCE_CLOSED_LOSS: '降低未开口时的赔付风险',
+  INTERIM: '可触发途中结算',
+  WIN: '已满足和牌条件',
+  SKIP_FOR_WIN: '当前可以和牌',
+}
+
+function explanation(candidate: Candidate, best: Candidate, second?: Candidate) {
+  const facts = candidate.facts
+  const extra = facts?.replacement
+  const parts: string[] = []
+  if (facts?.follow_up) parts.push('若生效，可再' + describe(facts.follow_up))
+  for (const code of candidate.reasons) {
+    if (explanations[code]) parts.push(explanations[code])
+  }
+  const gain = candidate.terms?.find((t) => t.code === 'FAN_GAIN')
+  if (gain) parts.push('公开番数增加 ' + gain.value + ' 番')
+  if (extra) {
+    if (extra.winning) parts.push('未见牌中有 ' + extra.winning + ' 张可杠上花')
+    else if (extra.improving) parts.push('未见牌中有 ' + extra.improving + ' 张补入后可降低向听数')
+    else parts.push('可再补一张')
+  }
+  if (facts?.shanten === 0) {
+    if (!facts.openings) parts.push('尚未开口，不能报和')
+    else if (facts.live_waits) parts.push('其中 ' + facts.live_waits + ' 张至少有一种可和来源')
+    else if (facts.live_waits === 0) parts.push('暂无未见且能报和的牌')
+  }
+  const other = candidate === best ? second : best
+  if (facts && other?.facts && (candidate !== best || !extra)) {
+    const gap = facts.shanten - other.facts.shanten
+    const diff = (facts.unseen_total ?? 0) - (other.facts.unseen_total ?? 0)
+    const target = candidate === best ? describe(other.action) : '建议动作'
+    if (gap) parts.push('比' + target + (gap > 0 ? '多 ' : '少 ') + Math.abs(gap) + ' 向听')
+    else if (diff) parts.push('与' + target + '向听数相同，未见进张' + (diff > 0 ? '多 ' : '少 ') + Math.abs(diff) + ' 张')
+    else if (candidate.score === other.score) parts.push('与' + describe(other.action) + '评分相同')
+  }
+  return parts.join('。')
+}
+
+function ProgressLine({ facts }: { facts: Progress }) {
+  return (
+    <div className="progress-line">
+      <strong>{distance(facts.shanten)}</strong>
+      {facts.special_shanten !== facts.shanten && <span>特殊 {distance(facts.special_shanten)}</span>}
+      {facts.unseen_total != null && <span>未见进张 {facts.unseen_total} 张</span>}
+    </div>
+  )
+}
+
+function Tactics({ plan }: { plan: NonNullable<Progress['tactics']> }) {
+  const r = plan.routes
+  const routes = Object.entries({
+    碰碰和: r.peng_peng_hu, 将一色: r.jiang_yi_se, 风一色: r.feng_yi_se,
+    万子清一色: r.qing_yi_se.w, 饼子清一色: r.qing_yi_se.b, 条子清一色: r.qing_yi_se.t,
+  }).filter(([, n]) => n != null && n <= 2).sort((a, b) => a[1]! - b[1]!)
+  const gaps = seats.flatMap((seat) => {
+    const n = plan.hard_draw_shortfall[seat]
+    return n ? [wind(seat) + '家差 ' + n + ' 番'] : []
+  })
+  return (
+    <div className="tactics">
+      <strong>{{ attack: '优先进攻', balanced: '攻守兼顾', defend: '优先防守' }[plan.stance]}</strong>
+      {routes.length > 0 && <div>大和方向 · {routes[0][0]} {distance(routes[0][1]!)}</div>}
+      {!plan.waits.length && gaps.length > 0 && <div>按小和硬自摸估算，{gaps.join('、')}</div>}
+      {plan.waits.map((w) => {
+        const wins = w.by_source.filter((j) => j.can_hu)
+          .map((j) => j.source.from ? wind(j.source.from) + '家点炮' : '自摸')
+        return <div key={w.tile}>{tileName(w.tile)} · {wins.join('、') || '暂无可和来源'}</div>
+      })}
+      {seats.map((seat) => {
+        const t = plan.threats[seat]
+        if (t?.possible_win === false) return <div key={seat}>{wind(seat)}家四口已明，排除和这张牌</div>
+        if (!t?.risk_points) return null
+        return <div key={seat}>{wind(seat)}家已开 {t.openings} 口{t.suit && '，同门副露'} · 风险扣 {t.risk_points} 分</div>
+      })}
+      <small>风险为公开信息估计，扣分只影响本次评分。</small>
+    </div>
+  )
+}
+
+export function Advice({ data, code, level }: { data: Analysis; code?: string; level: 2 | 3 }) {
+  const [preview, show] = useState<Candidate>()
+  const advice = level === 3 ? data.advice_l3 : data.advice
+  const rows = [...(advice?.candidates ?? [])].sort((a, b) =>
+    (b.score ?? b.probability) - (a.score ?? a.probability),
+  )
+  const best = rows[0]
+  const selected = code && rows.find(({ action: a }) =>
+    a.tile === code && (a.type === 'discard' || (a.type === 'dan_gang' && !a.replace)),
+  )
+  const current = preview ?? (selected || best)
+  const facts = current?.facts ?? data.progress
+  const why = current && explanation(current, best, rows[1])
+  return (
+    <section className="advice">
+      {best ? (
+        <div className="advice-head">
+          <Bot />
+          L{level} 建议
+          <strong>{describe(best.action)}</strong>
+        </div>
+      ) : <h3>当前手牌</h3>}
+      {current && current !== best && <div className="preview">对比 · {describe(current.action)}</div>}
+      {current?.facts && (
+        <small>{current.facts.replacement ? '补牌前' : current.facts.follow_up ? '后续出牌后' : current.action.type === 'pass' ? '过牌后' : '出牌后'}</small>
+      )}
+      <ProgressLine facts={facts} />
+      {why && <p>{why}。</p>}
+      {facts.tactics && <Tactics plan={facts.tactics} />}
+      {!!facts.improvements?.length && (
+        <div className="improvements" aria-label="未见进张明细">
+          {facts.improvements.map(({ tile, unseen }) => (
+            <span key={tile} title={tileName(tile) + ' · 未见 ' + unseen + ' 张'}>
+              <Tile code={tile} />{unseen}
+            </span>
+          ))}
+        </div>
+      )}
+      {rows.length > 1 && best.score != null && (
+        <details className="compare-actions">
+          <summary>比较全部 {rows.length} 个动作</summary>
+          <div><span>动作</span><span>向听</span><span>进张</span><span>评分</span></div>
+          {rows.map((c, i) => (
+            <button
+              key={i}
+              type="button"
+              aria-pressed={current === c}
+              onClick={(event) => {
+                show(c)
+                event.currentTarget.closest('.advice')?.scrollIntoView({ block: 'start' })
+              }}
+            >
+              <span>{describe(c.action)}</span>
+              <span>{c.facts?.shanten}</span>
+              <span>{c.facts?.unseen_total}</span>
+              <span>{c.score}</span>
+            </button>
+          ))}
+          <p>点击预览，不会出牌。评分仅用于比较本次选择。未见牌包含他家暗牌，补牌按未见张数估算。</p>
+        </details>
+      )}
+    </section>
+  )
+}

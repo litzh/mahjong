@@ -1,26 +1,45 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRight, Check, Dices, Download, History, Upload, X } from 'lucide-react'
+import { ArrowRight, Brain, Check, ChevronRight, Dices, Download, History, Upload, X } from 'lucide-react'
 import {
   type Config,
   type Entry,
+  type BySeat,
+  type Perception,
+  type Players,
+  type Policy,
+  type Seat,
   type Table,
   api,
   defaults,
+  levels,
+  memoryName,
   names,
   player,
+  policyName,
   points,
   score,
+  samePerception,
+  seatPolicy,
   seats,
+  strategySummary,
   tileName,
   wind,
 } from './model'
 import { Mascot, Tile } from './Art'
 
 import { RuleButton, RuleSettings } from './Rules'
+import { PerceptionSettings } from './Perception'
 
 export type ModalKind = 'rules' | 'new' | 'files' | 'result' | null
-export type Recent = { id: string; at: number; config: Config; round: number; rev: number; ended: boolean }
+export type Recent = { id: string; at: number; config: Config; players?: Players; round: number; rev: number; ended: boolean }
 type Run = (op: string, params: object) => void
+const strategies = Object.keys(levels) as Policy[]
+const descriptions: Record<Policy, string> = {
+  uniform: '等概率选动作，可能过和。',
+  basic: '有和必和，补皮留癞，兼顾推金与下雨。',
+  heuristic: '比较向听和进张，考虑开口与补牌。',
+  intermediate: '比较做牌收益，防点炮和承包。',
+}
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -54,44 +73,100 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
     seed: '',
     bot_seed: '',
   })
-  const [editing, edit] = useState(false)
-  if (editing)
+  const [editing, edit] = useState<'rules' | 'memory' | null>(null)
+  const presets = t.perception_presets
+  const [memory, setMemory] = useState<BySeat<Perception>>(() =>
+    Object.fromEntries(seats.map((s) => {
+      const p = t.session.players[s]
+      return [s, (p.type === 'ai' && p.perception) || presets[4]]
+    })) as BySeat<Perception>,
+  )
+  const [policies, setPolicies] = useState<BySeat<Policy>>(() =>
+    Object.fromEntries(seats.map((s) => {
+      const p = t.session.players[s]
+      return [s, p.type === 'ai' ? seatPolicy(p) : cfg.policy]
+    })) as BySeat<Policy>,
+  )
+  const bots = seats.filter((s) => s !== cfg.human)
+  const common = bots.every((s) => policies[s] === policies[bots[0]]) ? policies[bots[0]] : null
+  const [individual, expand] = useState(!common)
+  const memorySummary = bots.every((s) => samePerception(memory[s], memory[bots[0]]))
+    ? memoryName(memory[bots[0]], presets)
+    : bots.map((s) => wind(s) + ' ' + memoryName(memory[s], presets)).join(' · ')
+  function changeSeat(s: Seat) {
+    // 换座时，被替换的机器人随之换到原来的真人座位。
+    setPolicies({ ...policies, [cfg.human]: policies[s], [s]: policies[cfg.human] })
+    setMemory({ ...memory, [cfg.human]: memory[s], [s]: memory[cfg.human] })
+    set({ ...cfg, human: s })
+  }
+  if (editing === 'memory')
+    return (
+      <PerceptionSettings
+        bots={bots} presets={presets} memory={memory} onChange={setMemory} done={() => edit(null)}
+      />
+    )
+  if (editing === 'rules')
     return (
       <RuleSettings
         t={t}
         rules={cfg.rules}
         onChange={(rules) => set({ ...cfg, rules })}
-        done={() => edit(false)}
+        done={() => edit(null)}
       />
     )
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        run('new', { config: cfg })
+        const players = Object.fromEntries(seats.map((s) => [
+          s, s === cfg.human ? { type: 'human' } : { type: 'ai', level: levels[policies[s]], perception: memory[s] },
+        ]))
+        run('new', { config: { ...cfg, policy: common ?? cfg.policy }, players })
       }}
     >
-      <h3>机器人策略</h3>
+      <div className="row">
+        <h3>机器人策略{!common && <small> · 混合</small>}</h3>
+        <button type="button" className="link" aria-expanded={individual} onClick={() => expand(!individual)}>
+          {individual ? '收起分座设置' : '分座设置'}
+        </button>
+      </div>
       <div className="policies">
-        {(['basic', 'uniform'] as const).map((policy) => (
+        {strategies.map((policy) => (
           <button
             type="button"
             key={policy}
-            aria-pressed={cfg.policy === policy}
-            onClick={() => set({ ...cfg, policy })}
+            aria-pressed={common === policy}
+            onClick={() => {
+              setPolicies({ A: policy, B: policy, C: policy, D: policy })
+              set({ ...cfg, policy })
+            }}
           >
             <strong>
-              {policy === 'basic' ? '基础随机' : '完全随机'}
-              {cfg.policy === policy && <Check size={17} />}
+              <b>L{levels[policy]}</b>{policyName[policy]}
+              {common === policy && <Check size={17} />}
             </strong>
-            <span>
-              {policy === 'basic'
-                ? '有和必和，优先杠皮，尽量留癞，兼顾推金与下雨。'
-                : '从全部合法动作中等概率抽取，可能放弃和牌。'}
-            </span>
+            <span>{descriptions[policy]}</span>
           </button>
         ))}
       </div>
+      {individual && (
+        <div className="bot-seats">
+          {bots.map((s) => (
+            <label key={s}>
+              <span>{wind(s)}家 · {player(s, cfg.human)}</span>
+              <select
+                aria-label={wind(s) + '家策略'}
+                value={policies[s]}
+                onChange={(e) => setPolicies({ ...policies, [s]: e.target.value as Policy })}
+              >
+                {strategies.map((policy) => (
+                  <option key={policy} value={policy}>{policyName[policy]}</option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
       {(['human', 'dealer'] as const).map((field) => (
         <div key={field} className="row field">
           <h3>{field === 'human' ? '我的座位' : '起始庄家'}</h3>
@@ -101,7 +176,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                 key={s}
                 type="button"
                 aria-pressed={s === cfg[field]}
-                onClick={() => set({ ...cfg, [field]: s })}
+                onClick={() => field === 'human' ? changeSeat(s) : set({ ...cfg, dealer: s })}
               >
                 {wind(s)}
               </button>
@@ -159,7 +234,10 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           onChange={(e) => set({ ...cfg, bot_seed: e.target.value.trim() })}
         />
       </details>
-      <RuleButton t={t} rules={cfg.rules} edit={() => edit(true)} />
+      <button type="button" className="rule-button" aria-label="感知与记忆" onClick={() => edit('memory')}>
+        <Brain size={17} /> 感知与记忆 <span>{memorySummary}</span><ChevronRight size={16} />
+      </button>
+      <RuleButton t={t} rules={cfg.rules} edit={() => edit('rules')} />
       <button className="gold start" type="submit">
         开始对局
         <ArrowRight />
@@ -213,7 +291,7 @@ export function Archives({
                 {wind(g.config.human)}家 · 第 {g.round} 副 · {g.ended ? '已结束' : '第 ' + g.rev + ' 步'}
               </b>
               <code>
-                {g.config.policy === 'basic' ? '基础' : '完全'}随机 · {g.config.seed}
+                {strategySummary(g)} · {g.config.seed}
               </code>
             </span>
             <small>{t.game_id === g.id ? '当前' : new Date(g.at).toLocaleDateString('zh-CN')}</small>

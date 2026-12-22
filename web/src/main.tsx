@@ -20,6 +20,7 @@ function remember(t: Table) {
   const item: Recent = {
     id: t.game_id,
     config: t.session.config,
+    players: t.session.players,
     round: t.session.round,
     at: Date.now(),
     rev: t.rev,

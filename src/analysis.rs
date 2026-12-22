@@ -99,7 +99,7 @@ fn discard_action(mapping: tiles::Mapping, tile: Tile) -> Action {
     }
 }
 
-fn after_discard(p: &Position, s: Seat, act: &Action) -> Position {
+pub(crate) fn after_discard(p: &Position, s: Seat, act: &Action) -> Position {
     let mut after = p.clone();
     after.drawn = None;
     // 能在本人的摸打阶段舍牌，先前的过水必已解除。
@@ -278,4 +278,73 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
         options.push(json!({"action":act,"waits":waits(&after,s,&n,args)?}))
     }
     Ok(json!({"options":options}))
+}
+
+pub(crate) fn hand_progress(
+    p: &Position,
+    s: Seat,
+    solver: &mut shanten::Solver,
+) -> shanten::Progress {
+    let lai = p.mapping().unwrap().lai;
+    let limit = 4 - p.single(s).iter().filter(|&&t| t == lai).count() as u8;
+    solver.solve(shanten::count(p.hand.as_ref().unwrap()), limit)
+}
+
+// 同一张牌有多个可和来源时只计一次。未开口仍可处于牌型零向听。
+pub(crate) fn wins(p: &Position, s: Seat, tile: Tile, replacement: bool) -> Option<bool> {
+    if p.openings(s) == 0 {
+        return Some(false);
+    }
+    let solved = shape::solve(
+        p.mapping().unwrap(),
+        p.hand.as_ref().unwrap(),
+        p.groups(s),
+        Some(tile),
+    );
+    let can = |kind, from| {
+        score::judge(
+            p,
+            s,
+            tile,
+            Source { kind, from },
+            &solved,
+            p.guo_shui.as_ref().and_then(|state| state.at(tile)),
+            None,
+        )
+        .summary["can_hu"]
+            .as_bool()
+    };
+    if replacement {
+        return can(Origin::GangShangHua, None);
+    }
+    let mut result = can(Origin::ZiMo, None);
+    for from in s.others() {
+        if result == Some(true) {
+            break;
+        }
+        match can(Origin::DianPao, Some(from)) {
+            Some(false) => (),
+            answer => result = answer,
+        }
+    }
+    result
+}
+
+// 评测只采集已开口、等待来牌的本人视角。不让机器人记忆或估分改变统计口径。
+pub(crate) fn live_wait(p: &Position, s: Seat) -> Result<Option<bool>> {
+    let mut solver = shanten::Solver::new(p.mapping().unwrap(), p.groups(s));
+    let distance = hand_progress(p, s, &mut solver).ordinary;
+    if distance.shanten != 0 {
+        return Ok(Some(false));
+    }
+    let known = validation::counts(p)?;
+    let mut answer = Some(false);
+    for tile in Tile::all().filter(|t| distance.needs(*t) && known[t.index()] < 4) {
+        match wins(p, s, tile, false) {
+            Some(true) => return Ok(Some(true)),
+            None => answer = None,
+            Some(false) => (),
+        }
+    }
+    Ok(answer)
 }

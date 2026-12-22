@@ -108,6 +108,9 @@ fn key(s: &str) -> Result<[u8; 32]> {
     }
     Ok(key)
 }
+pub(crate) fn validate_seed(seed: &str) -> Result<()> {
+    key(seed).map(|_| ())
+}
 fn random_seed() -> Result<String> {
     let mut bytes = [0u8; 32];
     OsRng
@@ -128,7 +131,7 @@ fn random_seed() -> Result<String> {
     }
     Ok(digits.iter().rev().map(|x| (b'0' + x) as char).collect())
 }
-fn uniform(rng: &mut ChaCha20Rng, n: usize) -> usize {
+pub(crate) fn uniform(rng: &mut ChaCha20Rng, n: usize) -> usize {
     let limit = (1u64 << 32) / n as u64 * n as u64;
     loop {
         let v = rng.next_u32() as u64;
@@ -138,15 +141,17 @@ fn uniform(rng: &mut ChaCha20Rng, n: usize) -> usize {
     }
 }
 pub(crate) fn choose(seed: &str, stream: u64, len: usize) -> Result<Option<usize>> {
+    let mut rng = stream_rng(seed, stream)?;
+    Ok((len != 0).then(|| uniform(&mut rng, len)))
+}
+pub(crate) fn stream_rng(seed: &str, stream: u64) -> Result<ChaCha20Rng> {
     let mut rng = ChaCha20Rng::from_seed(key(seed)?);
     rng.set_stream(stream);
-    Ok((len != 0).then(|| uniform(&mut rng, len)))
+    Ok(rng)
 }
 #[cfg(feature = "web")]
 pub(crate) fn derive_seed(seed: &str, stream: u64) -> Result<String> {
-    let mut rng = ChaCha20Rng::from_seed(key(seed)?);
-    rng.set_stream(stream);
-    Ok(rng.next_u64().to_string())
+    Ok(stream_rng(seed, stream)?.next_u64().to_string())
 }
 pub fn seeded(seed: &str) -> Result<([u8; 2], Vec<Tile>)> {
     let mut rng = ChaCha20Rng::from_seed(key(seed)?);

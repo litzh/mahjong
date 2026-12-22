@@ -40,7 +40,7 @@ pub(crate) struct Game {
 fn take(h: &mut Vec<Tile>, t: Tile) {
     h.remove(h.iter().position(|&x| x == t).expect("已核对持牌"));
 }
-fn action(v: &Value) -> Result<Action> {
+pub(crate) fn action(v: &Value) -> Result<Action> {
     let a: Action = parse(v)?;
     if matches!(
         a,
@@ -166,7 +166,7 @@ impl Game {
         }
         r
     }
-    pub fn view(&self, who: Option<Seat>) -> Value {
+    pub(crate) fn position(&self, who: Option<Seat>) -> Position {
         let mut p = self.board.clone();
         p.phase = Some(self.phase);
         p.actor = self.actor;
@@ -193,6 +193,18 @@ impl Game {
                 p.drawn = self.drawn
             }
         }
+        p
+    }
+    pub fn evaluate(&self, seat: Seat, profile: ai::Profile) -> Result<ai::Evaluation> {
+        profile.evaluate(&ai::DecisionInput {
+            seat,
+            rev: self.rev,
+            position: &self.position(Some(seat)),
+            legal_actions: &self.legal(seat),
+        })
+    }
+    pub fn view(&self, who: Option<Seat>) -> Value {
+        let p = self.position(who);
         let mut result = json!({"game_id":self.id,"rev":self.rev,"position":p});
         if let Some(s) = who {
             result["legal_actions"] = json!(self.legal(s))
@@ -228,28 +240,7 @@ impl Game {
             .collect()
     }
     fn source(&self) -> Option<(Tile, Source)> {
-        if let Some(d) = self.drawn {
-            return Some((
-                d.tile,
-                Source {
-                    kind: d.source.origin(),
-                    from: None,
-                },
-            ));
-        }
-        self.board.pending.map(|v| {
-            (
-                v.tile,
-                Source {
-                    kind: if self.phase == Phase::Rob {
-                        Origin::QiangGang
-                    } else {
-                        Origin::DianPao
-                    },
-                    from: Some(v.from),
-                },
-            )
-        })
+        Source::current(self.phase, self.drawn, self.board.pending)
     }
     fn hu(&self, s: Seat, settle: bool) -> Option<score::Judgment> {
         if self.board.openings(s) == 0 {
@@ -281,87 +272,17 @@ impl Game {
         )
     }
     pub fn legal(&self, s: Seat) -> Vec<Action> {
-        use Action::*;
-        let hand = &self.hands[&s];
-        let mut moves = vec![];
-        let count = |t| hand.iter().filter(|&&x| x == t).count();
-        if matches!(self.phase, Phase::Claim | Phase::Rob) {
-            let Pending { tile, from } = self.board.pending.unwrap();
-            if s == from {
-                return moves;
-            }
-            moves.push(Pass);
-            if self.hu(s, false).is_some() {
-                moves.push(Hu)
-            }
-            if self.phase == Phase::Claim {
-                if count(tile) >= 2 {
-                    moves.push(Peng)
-                }
-                if count(tile) == 3 && self.wall.len() > 13 {
-                    moves.push(DianGang)
-                }
-                if s == from.next() && tile.suit() < 3 {
-                    for start in tile.rank().saturating_sub(2).max(1)..=tile.rank().min(7) {
-                        let first = tile.offset(start as i8 - tile.rank() as i8);
-                        let other: Vec<_> = [first, first.offset(1), first.offset(2)]
-                            .into_iter()
-                            .filter(|&x| x != tile)
-                            .collect();
-                        if other
-                            .iter()
-                            .all(|t| hand.contains(t) && !self.map.special(*t))
-                        {
-                            moves.push(Chi {
-                                r#use: [other[0], other[1]],
-                            })
-                        }
-                    }
-                }
-            }
-            return moves;
+        if !can_act(self.phase, self.actor, self.board.pending, s) {
+            return vec![];
         }
-        if self.actor != Some(s) {
-            return moves;
-        }
-        if self.hu(s, false).is_some() {
-            moves.push(Hu)
-        }
-        if self.phase == Phase::HaiDi {
-            moves.push(Pass);
-            return moves;
-        }
-        for tile in hand.iter().copied().collect::<BTreeSet<_>>() {
-            if self.map.special(tile) {
-                // 出牌时始终可打特殊牌不补。推金和下雨责任在行动后单独结算。
-                moves.push(DanGang {
-                    tile,
-                    replace: false,
-                });
-                if self.wall.len() > 13 {
-                    moves.push(DanGang {
-                        tile,
-                        replace: true,
-                    })
-                }
-            } else {
-                moves.push(Discard { tile });
-                if self.wall.len() > 13 {
-                    if count(tile) == 4 {
-                        moves.push(AnGang { tile })
-                    }
-                    if self
-                        .board
-                        .groups(s)
-                        .iter()
-                        .any(|m| m.kind == Kind::Peng && m.tiles[0] == tile)
-                    {
-                        moves.push(JiaGang { tile })
-                    }
-                }
-            }
-        }
-        moves
+        legal_actions(
+            &self.board,
+            s,
+            &self.hands[&s],
+            self.phase,
+            self.wall.len() > 13,
+            self.hu(s, false).is_some(),
+        )
     }
     fn draw(&mut self, s: Seat, replacement: bool) {
         let sea = !replacement && self.wall.len() <= 14;
@@ -394,9 +315,7 @@ impl Game {
     }
     // 在取走打出的牌以前判断本次是否有机会推金。海底摸牌不进入此处。
     fn check_push(&mut self, s: Seat, tile: Tile, replace: bool) {
-        use rules::TuiJinLiability::*;
-        let liability = self.board.rules.tui_jin_liability;
-        if liability == Off {
+        if self.board.rules.tui_jin_liability == rules::TuiJinLiability::Off {
             return;
         }
         let hand = &self.hands[&s];
@@ -409,7 +328,12 @@ impl Game {
         }
         // 补牌后仍可继续推。余 13 张打出一张皮子后不能再补，已尽本回合义务。
         // 牌墙允许补牌时，主动不补且仍留皮，终局需要复核承包。
-        if replace || (played_pi && (self.wall.len() == 13 || liability == EndWithPiExempt)) {
+        if replace
+            || !self
+                .board
+                .rules
+                .review_retained_pi(played_pi, self.wall.len() > 13)
+        {
             return;
         }
         if score::push_obligation(&self.board, s, held) {
@@ -446,27 +370,8 @@ impl Game {
         self.emit(json!({"type":"settled","entry":entry}));
         self.entries.push(entry)
     }
-    fn gang_counts(&self, s: Seat) -> (usize, usize) {
-        let singles = self.board.single(s);
-        let pi = singles
-            .iter()
-            .filter(|&&t| {
-                self.map.pi.contains(&t) && (t != tiles::RED || self.board.rules.qi_pi_red)
-            })
-            .count();
-        // 红中即使不计七皮，仍只在十杠中计一个杠。
-        let mut total = singles.len() + singles.iter().filter(|&&t| t == self.map.lai).count();
-        for m in self.board.groups(s) {
-            total += match m.kind {
-                Kind::AnGang => 2,
-                Kind::JiaGang | Kind::DianGang => 1,
-                _ => 0,
-            }
-        }
-        (pi, total)
-    }
     fn interim(&mut self, s: Seat) {
-        let (pi, total) = self.gang_counts(s);
+        let (pi, total) = self.board.gang_counts(s);
         if self.paid || (pi < 7 && total < 10) {
             return;
         }
@@ -719,6 +624,34 @@ impl Game {
         }
         Ok(())
     }
+    /// 牌桌和评测共用的单步驱动。响应全部取自同一个只读版本，最后只写一次。
+    pub(crate) fn step_with(
+        &mut self,
+        mut choose: impl FnMut(&Game, Seat, Phase) -> Result<Action>,
+    ) -> Result<Value> {
+        let mut args = json!({"game_id":self.id,"expect_rev":self.rev});
+        if let Some(s) = self.actor {
+            args["seat"] = json!(s);
+            args["action"] = json!(choose(self, s, self.phase)?);
+            self.write("game.act", &args)
+        } else if let Some(pending) = self.board.pending {
+            let mut responses = Seats::new();
+            for s in pending.from.others() {
+                responses.insert(s, choose(self, s, self.phase)?);
+            }
+            args["responses"] = json!(responses);
+            self.write("game.resolve", &args)
+        } else {
+            Err(error("ENDED", "本副已结束"))
+        }
+    }
+
+    pub(crate) fn last_events(&self) -> &[Value] {
+        self.steps
+            .last()
+            .and_then(|step| step["events"].as_array())
+            .map_or(&[], Vec::as_slice)
+    }
     pub fn write(&mut self, method: &str, p: &Value) -> Result<Value> {
         self.check_rev(p)?;
         let window = matches!(self.phase, Phase::Claim | Phase::Rob);
@@ -856,4 +789,110 @@ impl Game {
         }
         Ok(g)
     }
+}
+
+pub(crate) fn can_act(
+    phase: Phase,
+    actor: Option<Seat>,
+    pending: Option<Pending>,
+    s: Seat,
+) -> bool {
+    match phase {
+        Phase::Claim | Phase::Rob => pending.is_some_and(|p| p.from != s),
+        Phase::Turn | Phase::HaiDi => actor == Some(s),
+        _ => false,
+    }
+}
+
+// 只计算手牌可组成的顺子。上家限制由调用者判断。
+pub(crate) fn chi_choices(
+    map: tiles::Mapping,
+    hand: &[Tile],
+    tile: Tile,
+) -> impl Iterator<Item = [Tile; 2]> + '_ {
+    let starts = tile.rank().saturating_sub(2).max(1)..=tile.rank().min(7);
+    starts.filter_map(move |start| {
+        if tile.suit() == 3 || map.special(tile) {
+            return None;
+        }
+        let first = tile.offset(start as i8 - tile.rank() as i8);
+        let mut rest = [first, first.offset(1), first.offset(2)]
+            .into_iter()
+            .filter(|&x| x != tile);
+        let pair = [rest.next()?, rest.next()?];
+        pair.iter()
+            .all(|t| hand.contains(t) && !map.special(*t))
+            .then_some(pair)
+    })
+}
+
+// 已确认有行动权的座位。手工评估也用这份枚举检查动作，不需要构造他家暗牌。
+pub(crate) fn legal_actions(
+    board: &Position,
+    s: Seat,
+    hand: &[Tile],
+    phase: Phase,
+    can_replace: bool,
+    can_hu: bool,
+) -> Vec<Action> {
+    use Action::*;
+    let map = board.mapping().expect("已公开指示牌");
+    let mut moves = vec![];
+    let count = |t| hand.iter().filter(|&&x| x == t).count();
+    if matches!(phase, Phase::Claim | Phase::Rob) {
+        let Pending { tile, from } = board.pending.unwrap();
+        moves.push(Pass);
+        if can_hu {
+            moves.push(Hu)
+        }
+        if phase == Phase::Claim {
+            if count(tile) >= 2 {
+                moves.push(Peng)
+            }
+            if count(tile) == 3 && can_replace {
+                moves.push(DianGang)
+            }
+            if s == from.next() {
+                moves.extend(chi_choices(map, hand, tile).map(|pair| Chi { r#use: pair }));
+            }
+        }
+        return moves;
+    }
+    if can_hu {
+        moves.push(Hu)
+    }
+    if phase == Phase::HaiDi {
+        moves.push(Pass);
+        return moves;
+    }
+    for tile in hand.iter().copied().collect::<BTreeSet<_>>() {
+        if map.special(tile) {
+            // 出牌时始终可打特殊牌不补。推金和下雨责任在行动后单独结算。
+            moves.push(DanGang {
+                tile,
+                replace: false,
+            });
+            if can_replace {
+                moves.push(DanGang {
+                    tile,
+                    replace: true,
+                })
+            }
+        } else {
+            moves.push(Discard { tile });
+            if can_replace {
+                if count(tile) == 4 {
+                    moves.push(AnGang { tile })
+                }
+                if board
+                    .groups(s)
+                    .iter()
+                    .any(|m| m.kind == Kind::Peng && m.tiles[0] == tile)
+                {
+                    moves.push(JiaGang { tile })
+                }
+            }
+        }
+    }
+    moves
 }

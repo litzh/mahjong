@@ -11,7 +11,7 @@ fn catalog() -> &'static BTreeMap<String, Case> {
     static CASES: OnceLock<BTreeMap<String, Case>> = OnceLock::new();
     CASES.get_or_init(|| {
         let mut cases = BTreeMap::new();
-        for line in include_str!("../武汉麻将口口番-规则用例.md").lines() {
+        for line in include_str!("../docs/武汉麻将口口番-规则用例.md").lines() {
             let cells: Vec<_> = line.split('|').map(str::trim).collect();
             if cells.len() < 6
                 || cells[1].len() != 3

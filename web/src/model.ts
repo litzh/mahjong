@@ -3,13 +3,29 @@ import type { Rules } from './Rules'
 export const seats = ['A', 'B', 'C', 'D'] as const
 export type Seat = (typeof seats)[number]
 export type BySeat<T> = Record<Seat, T>
+export const policyName = { uniform: '完全随机', basic: '基础随机', heuristic: '初级 AI', intermediate: '中级 AI' }
+export type Policy = keyof typeof policyName
+export const levels = { uniform: 0, basic: 1, heuristic: 2, intermediate: 3 } as const
+export type Perception = {
+  discard_owner_memory: number | null
+  discard_order_memory: number | null
+  discard_count: 'exact' | 'approximate' | 'recent' | 'none'
+  meld_source_memory: number | null
+  wall: { mode: 'exact' | 'stage' | 'unknown' } | { mode: 'bucket'; size: number }
+}
+export type Players = BySeat<{ type: 'human' } | {
+  type: 'ai'
+  strategy: 'uniform' | 'basic' | 'heuristic'
+  level: 0 | 1 | 2 | 3
+  perception?: Perception
+}>
 export type Config = {
   rules?: Rules
   human: Seat
   dealer: Seat
   seed: string
   bot_seed: string
-  policy: 'basic' | 'uniform'
+  policy: Policy
 }
 export const defaults: Config = { human: 'A', dealer: 'A', seed: '', bot_seed: '', policy: 'basic' }
 export type Action = { type: string; tile?: string; use?: string[]; replace?: boolean }
@@ -76,6 +92,7 @@ export type Table = {
   game_id: string
   rev: number
   default_rules: Rules
+  perception_presets: Perception[]
   position: Position
   legal_actions: Action[]
   needs_input: boolean
@@ -92,7 +109,38 @@ export type Table = {
     patterns: string[]
     replacements: { tile: string; as: string }[] | null
   }
-  session: { config: Config; round: number; balance: number[]; previous: Seat | null }
+  session: { config: Config; players: Players; round: number; balance: number[]; previous: Seat | null }
+}
+// L2、L3 的存档共享 heuristic 算法，按等级还原整桌和分座选项。
+export function seatPolicy(p: Extract<Players[Seat], { type: 'ai' }>): Policy {
+  return p.level === 3 ? 'intermediate' : p.strategy
+}
+// 旧版最近对局索引只有整桌策略。
+export function strategySummary({ config, players }: { config: Config; players?: Players }) {
+  if (!players) return policyName[config.policy]
+  const bots = seats.flatMap((s) => {
+    const p = players[s]
+    return p.type === 'ai' ? [seatPolicy(p)] : []
+  })
+  return bots.every((p) => p === bots[0]) ? policyName[bots[0]] : '混合策略'
+}
+export function samePerception(a: Perception, b: Perception) {
+  return a.discard_owner_memory === b.discard_owner_memory &&
+    a.discard_order_memory === b.discard_order_memory &&
+    a.discard_count === b.discard_count &&
+    a.meld_source_memory === b.meld_source_memory &&
+    a.wall.mode === b.wall.mode &&
+    (a.wall.mode !== 'bucket' || (b.wall.mode === 'bucket' && a.wall.size === b.wall.size))
+}
+export function memoryName(config: Perception, presets: Perception[]) {
+  const level = presets.findIndex((p) => samePerception(p, config))
+  return level < 0 ? '自定义' : 'M' + level
+}
+export function seatStrategy(t: Table, s: Seat) {
+  const p = t.session.players[s]
+  if (p.type === 'human') return '我'
+  const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
+  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知'
 }
 export type Judgment = {
   can_hu: boolean | null
@@ -101,7 +149,41 @@ export type Judgment = {
   reasons?: { seat?: Seat; code: string; fan?: number }[]
 }
 type Wait = { tile: string; unseen: number; by_source: Judgment[] }
+export type Progress = {
+  shanten: number
+  special_shanten: number
+  unseen_total?: number
+  improvements?: { tile: string; unseen: number }[]
+  live_waits?: number | null
+  openings?: number
+  fixed_fan?: number
+  follow_up?: Action | null
+  replacement?: { pool: number; improving: number; winning: number | null; wall_after: number } | null
+  tactics?: {
+    stance: 'attack' | 'balanced' | 'defend'
+    waits: Wait[]
+    hard_draw_shortfall: Partial<BySeat<number | null>>
+    threats: Partial<BySeat<{ openings: number; risk_points: number; suit: string | null; possible_win: boolean | null }>>
+    routes: {
+      peng_peng_hu: number | null
+      qing_yi_se: Record<'w' | 'b' | 't', number | null>
+      feng_yi_se: number | null
+      jiang_yi_se: number | null
+    }
+  }
+}
+export type Candidate = {
+  action: Action
+  probability: number
+  score: number | null
+  reasons: string[]
+  terms?: { code: string; value: number; points: number }[]
+  facts?: Progress
+}
 export type Analysis = {
+  progress: Progress
+  advice?: { candidates: Candidate[] }
+  advice_l3?: { candidates: Candidate[] }
   counts: Record<string, { unseen: number }>
   options?: { action: Action; waits: Wait[] }[]
   waits?: Wait[]

@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { changes } from './Rules'
+import { Advice } from './Advice'
 import { Tile } from './Art'
 import {
   type Analysis,
@@ -23,7 +24,9 @@ import {
   api,
   handFor,
   names,
+  seatStrategy,
   seats,
+  strategySummary,
   tileName,
   wind,
 } from './model'
@@ -57,9 +60,13 @@ function Information({ t, restart, showRules }: { t: Table; restart: () => void;
     <section className="panel info">
       <div className="row">
         <h2>第 {t.session.round} 副</h2>
-        <span className="policy">
+        <span
+          className="policy"
+          title={seats.filter((s) => s !== t.session.config.human)
+            .map((s) => wind(s) + '家 · ' + seatStrategy(t, s)).join('\n')}
+        >
           <Bot />
-          {t.session.config.policy === 'basic' ? '基础随机' : '完全随机'}
+          {strategySummary(t.session)}
         </span>
         <button
           className={count ? 'icon custom-rules' : 'icon'}
@@ -189,6 +196,7 @@ function verdict(j: Judgment) {
 }
 function Study({ t, selected }: { t: Table; selected: number }) {
   const [data, setData] = useState<Analysis | null>()
+  const [level, setLevel] = useState<2 | 3>(2)
   const [error, setError] = useState('')
   useEffect(() => {
     let active = true
@@ -228,6 +236,13 @@ function Study({ t, selected }: { t: Table; selected: number }) {
         <p>可回到任意行牌步骤查看分析。</p>
       ) : (
         <>
+          {data.advice_l3 && (
+            <div className="advice-level" role="group" aria-label="建议等级">
+              <button aria-pressed={level === 2} onClick={() => setLevel(2)}>L2 初级</button>
+              <button aria-pressed={level === 3} onClick={() => setLevel(3)}>L3 中级</button>
+            </div>
+          )}
+          <Advice key={[t.game_id, t.rev, selected, level].join('-')} data={data} code={code} level={level} />
           {data.current && <p>当前来牌 · {verdict(data.current)}</p>}
           {(waits || opts) && (
             <>

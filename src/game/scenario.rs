@@ -139,7 +139,7 @@ fn observe(g: &Game) -> Value {
         r["last_entry"] = e.clone()
     }
     for s in SEATS {
-        let (pi, gang) = g.gang_counts(s);
+        let (pi, gang) = g.board.gang_counts(s);
         let held = g.hands[&s].iter().filter(|t| g.map.pi.contains(t)).count();
         let actions = g.legal(s);
         let mut state = json!({"opened":g.board.openings(s)>0,"open_meld_count":g.board.openings(s),

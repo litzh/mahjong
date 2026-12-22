@@ -1,17 +1,16 @@
 //! 单人牌桌。每次 advance 只推进一个引擎版本，动画与时钟由客户端控制。
-mod bot;
+pub use crate::ai::Strategy as Policy;
 use crate::{game::Game, model::*, score, tiles, *};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Policy {
-    Basic,
-    Uniform,
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Player {
+    Human {},
+    Ai(ai::Profile),
 }
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -25,9 +24,32 @@ pub struct Settings {
     #[serde(default)]
     pub bot_seed: String,
 }
+impl Settings {
+    fn defaults(&self) -> Seats<Player> {
+        per_seat(|s| {
+            if s == self.human {
+                Player::Human {}
+            } else {
+                Player::Ai(ai::Profile::new(self.policy))
+            }
+        })
+    }
+    fn check_players(&self, players: &Seats<Player>) -> Result<()> {
+        if SEATS.iter().any(|s| match players.get(s) {
+            Some(Player::Human {}) => *s != self.human,
+            Some(Player::Ai(_)) => *s == self.human,
+            None => true,
+        }) {
+            return Err(invalid("请配置四个座位，且只有本人座位可以是真人"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Session {
     config: Settings,
+    players: Seats<Player>,
     round: u32,
     // 所有结算的分母均整除 6。
     balance: [i64; 4],
@@ -39,11 +61,16 @@ pub struct Table {
     session: Session,
 }
 
-const FORMAT: &str = "wuhan-table-v1";
-const POLICY_VERSION: u32 = 1;
+const FORMAT: &str = "wuhan-table-v2";
+const LEGACY_FORMAT: &str = "wuhan-table-v1";
 
 impl Table {
-    pub fn new(id: String, mut config: Settings) -> Result<Self> {
+    pub fn new(id: String, config: Settings) -> Result<Self> {
+        let players = config.defaults();
+        Self::with_players(id, config, players)
+    }
+    pub fn with_players(id: String, mut config: Settings, players: Seats<Player>) -> Result<Self> {
+        config.check_players(&players)?;
         if config.seed.is_empty() {
             config.seed = (100000000 + OsRng.next_u32() % 900000000).to_string();
         }
@@ -54,6 +81,7 @@ impl Table {
             id,
             Session {
                 config,
+                players,
                 round: 1,
                 balance: [0; 4],
                 previous: None,
@@ -62,7 +90,7 @@ impl Table {
     }
     fn start(id: String, session: Session) -> Result<Self> {
         let cfg = &session.config;
-        tiles::choose(&cfg.bot_seed, 1, 1)?;
+        tiles::validate_seed(&cfg.bot_seed)?;
         let game = Game::create(&json!({
             "game_id":id,"ruleset":RULESET,"rules":cfg.rules,"dealer":cfg.dealer,
             "previous_jin_ding":session.previous,
@@ -80,14 +108,27 @@ impl Table {
         self.game.ended()
     }
     pub fn archive(&self) -> Value {
-        json!({"format":FORMAT,"bot_version":POLICY_VERSION,"engine":env!("CARGO_PKG_VERSION"),
+        json!({"format":FORMAT,"bot_version":ai::VERSION,"engine":env!("CARGO_PKG_VERSION"),
             "session":self.session,"record":self.game.export()})
     }
     pub fn restore(id: String, archive: &Value, until: Option<u64>) -> Result<Self> {
-        if archive["format"] != FORMAT || archive["bot_version"] != POLICY_VERSION {
+        let legacy = archive["format"] == LEGACY_FORMAT;
+        if (!legacy && archive["format"] != FORMAT) || archive["bot_version"] != ai::VERSION {
             return Err(invalid("需要兼容的武汉麻将 Web 牌谱"));
         }
-        let mut session: Session = parse(&archive["session"])?;
+        let mut data = archive["session"].clone();
+        if legacy {
+            let settings: Settings = parse(&data["config"])?;
+            if data.get("players").is_some() {
+                return Err(invalid("旧版牌谱不支持分座位策略"));
+            }
+            data["players"] = json!(settings.defaults());
+        }
+        let mut session: Session = parse(&data)?;
+        session.config.check_players(&session.players)?;
+        if data["players"] != json!(session.players) {
+            return Err(invalid("存档缺少完整的座位策略或版本"));
+        }
         if session.round == 0
             || session.round > 1_000_000
             || session
@@ -108,7 +149,7 @@ impl Table {
         {
             return Err(invalid("牌谱与对局设置不匹配"));
         }
-        tiles::choose(&session.config.bot_seed, 1, 1)?;
+        tiles::validate_seed(&session.config.bot_seed)?;
         let mut args = json!({"game_id":id,"record":record});
         if let Some(n) = until {
             args["until_rev"] = json!(n)
@@ -151,9 +192,10 @@ impl Table {
         let mut view = self.game.view(Some(s));
         let position: Position = parse(&view["position"])?;
         let actions: Vec<Action> = parse(&view["legal_actions"])?;
-        let duty = bot::duties(&position, s);
+        let duty = ai::duties(&position, s);
         view["session"] = json!(self.session);
         view["default_rules"] = json!(Rules::default());
+        view["perception_presets"] = json!(ai::perception::Perception::PRESETS);
         view["events"] = json!(self.game.visible_events(Some(s), -1));
         view["needs_input"] = json!(Self::waits_for_player(&actions));
         view["duties"] = json!({"push":duty.push,"rain":duty.rain});
@@ -184,47 +226,45 @@ impl Table {
         Ok(view)
     }
     pub fn analysis(&self) -> Result<Value> {
-        let view = self.game.view(Some(self.session.config.human));
-        let p = &view["position"];
         if self.ended() {
             return Ok(Value::Null);
         }
+        let human = self.session.config.human;
+        let p = self.game.position(Some(human));
+        let phase = p.phase.unwrap();
         let args = json!({"position":p});
         let mut result = analysis::run("analysis.counts", &args)?;
-        if p["phase"] == "turn" && p["actor"] == p["viewer"] {
+        // 提示与真人座位绑定。即使在全知复盘中，也只用该步的本人投影。
+        result["progress"] = ai::overview(&p, human)?;
+        let legal = self.game.legal(human);
+        if Self::waits_for_player(&legal) {
+            let input = ai::DecisionInput {
+                seat: human,
+                rev: self.rev(),
+                position: &p,
+                legal_actions: &legal,
+            };
+            for (key, policy) in [
+                ("advice", Policy::Heuristic),
+                ("advice_l3", Policy::Intermediate),
+            ] {
+                result[key] = json!(ai::Profile::new(policy).evaluate(&input)?);
+            }
+        }
+        if phase == Phase::Turn && p.actor == Some(human) {
             result["options"] = analysis::run("analysis.discards", &args)?["options"].take();
-        } else if p["phase"] != "hai_di" && p["pending"]["from"] != p["viewer"] {
+        } else if phase != Phase::HaiDi && p.pending.is_none_or(|v| v.from != human) {
             result["waits"] = analysis::run("analysis.waits", &args)?["waits"].take();
         }
-        let src = if matches!(p["phase"].as_str(), Some("claim" | "rob"))
-            && p["pending"]["from"] != p["viewer"]
+        if let Some((tile, source)) = Source::current(phase, p.drawn, p.pending)
+            && source.from != Some(human)
         {
-            Some((
-                p["pending"]["tile"].clone(),
-                json!({"type":if p["phase"]=="rob"{"qiang_gang"}else{"dian_pao"},"from":p["pending"]["from"]}),
-            ))
-        } else if !p["drawn"].is_null() {
-            Some((
-                p["drawn"]["tile"].clone(),
-                json!({"type":match p["drawn"]["source"].as_str(){Some("replacement")=>"gang_shang_hua",Some("hai_di")=>"hai_di",_=>"zi_mo"}}),
-            ))
-        } else {
-            None
-        };
-        if let Some((tile, source)) = src {
             result["current"] = analysis::run(
                 "analysis.hu",
                 &json!({"position":p,"tile":tile,"source":source}),
             )?;
         }
         Ok(result)
-    }
-    fn bot(&self, s: Seat) -> Result<Action> {
-        let view = self.game.view(Some(s));
-        let p: Position = parse(&view["position"])?;
-        let actions: Vec<Action> = parse(&view["legal_actions"])?;
-        let cfg = &self.session.config;
-        bot::decide(&p, s, &actions, cfg.policy, &cfg.bot_seed, self.rev())
     }
     pub fn advance(&mut self, input: Option<Action>) -> Result<()> {
         if self.ended() {
@@ -243,34 +283,14 @@ impl Table {
                 },
             ));
         }
-        let summary = self.game.summary();
-        let mut args = json!({"game_id":self.id(),"expect_rev":self.rev()});
-        if summary["phase"] == "claim" || summary["phase"] == "rob" {
-            let from: Seat = parse(&summary["pending"]["from"])?;
-            let mut responses = Seats::new();
-            for s in from.others() {
-                responses.insert(
-                    s,
-                    if s == human {
-                        input.clone().unwrap_or(Action::Pass)
-                    } else {
-                        self.bot(s)?
-                    },
-                );
-            }
-            args["responses"] = json!(responses);
-            self.game.write("game.resolve", &args)?;
-        } else {
-            let s: Seat = parse(&summary["actor"])?;
-            let a = if s == human {
-                input.unwrap_or(Action::Pass)
-            } else {
-                self.bot(s)?
-            };
-            args["seat"] = json!(s);
-            args["action"] = json!(a);
-            self.game.write("game.act", &args)?;
-        }
+        self.game
+            .step_with(|g, seat, _| match self.session.players[&seat] {
+                Player::Human {} => Ok(input.clone().unwrap_or(Action::Pass)),
+                Player::Ai(profile) => g
+                    .evaluate(seat, profile)?
+                    .select(&self.session.config.bot_seed)?
+                    .ok_or_else(|| invalid("该座位无行动权")),
+            })?;
         Ok(())
     }
 }

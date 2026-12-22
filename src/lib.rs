@@ -1,5 +1,7 @@
 //! 武汉麻将口口番。协议入口为 Engine，规则计算与 stdio 无关。
+pub mod ai;
 mod analysis;
+pub mod arena;
 mod cases;
 mod game;
 pub mod model;
