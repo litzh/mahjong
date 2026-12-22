@@ -276,7 +276,8 @@ impl<'a> Search<'a> {
             pi >= 7 || gang >= 10
         };
         if reached(after, s)
-            && !SEATS.iter().any(|&seat| reached(self.root, seat))
+            && !reached(self.root, s)
+            && (!after.legacy() || !SEATS.iter().any(|&seat| reached(self.root, seat)))
             && SEATS
                 .iter()
                 .all(|&x| after.complete("melds", x) && after.complete("singles", x))
@@ -306,14 +307,13 @@ impl<'a> Search<'a> {
                 }
             }
         }
-        let held = push_required(before, s, self.map);
         let pi = self.map.pi.contains(&tile);
-        if held > 0 {
-            if held > usize::from(pi) && rules.review_retained_pi(pi, self.can_replace) {
-                c.term(Reason::RetainPiRisk, 1, -200);
-            } else if pi {
-                c.term(Reason::PushPi, 1, 0)
-            }
+        if rules.review_retained_pi(pi, self.can_replace)
+            && push_remaining(before, after, s, self.map, pi)
+        {
+            c.term(Reason::RetainPiRisk, 1, -200);
+        } else if pi && push_required(before, s, self.map) > 0 {
+            c.term(Reason::PushPi, 1, 0)
         }
     }
 
@@ -394,7 +394,7 @@ impl<'a> Search<'a> {
             Pass => Ok(self.assess(p, p, a, solver, false)),
             Chi { .. } | Peng | DianGang | AnGang { .. } | JiaGang { .. } => {
                 let after = Self::meld(p, s, a)?;
-                let mut next = Solver::new(self.map, after.groups(s));
+                let mut next = Solver::new(&after, s);
                 if !matches!(a, Chi { .. } | Peng) {
                     return Ok(self.assess(p, &after, a, &mut next, true));
                 }
@@ -437,16 +437,18 @@ fn push_required(p: &Position, s: Seat, map: Mapping) -> usize {
         .flatten()
         .filter(|t| map.pi.contains(t))
         .count();
-    if held > 0
-        && (!p.rules.tui_jin_dealer || p.dealer.is_some())
-        && SEATS
-            .iter()
-            .all(|&x| p.complete("melds", x) && p.complete("singles", x))
-        && score::push_obligation(p, s, held)
-    {
+    if score::known_push(p, s, held) {
         held
     } else {
         0
+    }
+}
+
+fn push_remaining(before: &Position, after: &Position, s: Seat, map: Mapping, pi: bool) -> bool {
+    if before.legacy() {
+        push_required(before, s, map) > usize::from(pi)
+    } else {
+        push_required(after, s, map) > 0
     }
 }
 
@@ -469,7 +471,7 @@ pub(super) fn needs_wall(p: &Position, s: Seat, actions: &[Action]) -> Result<bo
                 replace: false,
             } if map.pi.contains(tile)
                 && p.rules.review_retained_pi(true, true)
-                && push_required(p, s, map) > 1 =>
+                && push_remaining(p, &analysis::after_discard(p, s, a), s, map, true) =>
             {
                 return Ok(true);
             }
@@ -496,8 +498,9 @@ pub(super) fn evaluate(
             p.pending,
         )
         .ok_or_else(|| invalid("缺少和牌来源"))?;
+        p.mapping().ok_or_else(|| invalid("缺少指示牌"))?;
         let solved = shape::solve(
-            p.mapping().ok_or_else(|| invalid("缺少指示牌"))?,
+            p,
             p.hand.as_deref().ok_or_else(|| invalid("缺少手牌"))?,
             p.groups(s),
             src.from.map(|_| tile),
@@ -528,7 +531,7 @@ pub(super) fn evaluate(
         return Ok(());
     }
     let search = Search::new(input, intermediate)?;
-    let mut solver = Solver::new(search.map, p.groups(s));
+    let mut solver = Solver::new(p, s);
     for c in candidates.iter_mut() {
         *c = search.candidate(p, &c.action, &mut solver)?;
     }
@@ -567,7 +570,7 @@ pub(crate) fn overview(p: &Position, s: Seat) -> Result<serde_json::Value> {
         super::Perception::FULL,
     )?;
     let search = Search::new(&observed, false)?;
-    let mut solver = Solver::new(search.map, p.groups(s));
+    let mut solver = Solver::new(p, s);
     if p.hand.as_ref().unwrap().len() + 3 * p.groups(s).len() == 13 {
         return Ok(serde_json::json!(search.facts(p, &mut solver, false)));
     }

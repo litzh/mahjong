@@ -14,6 +14,16 @@ const groups = [
       ['Q01', 'gang_shang_hua_zi_mo', '杠上花', '杠后补牌和牌时，是否另计自摸。', ziMo],
       ['Q02', 'hai_di_zi_mo', '海底', '海底和牌时，是否另计自摸。', ziMo],
       [
+        'Q13',
+        'lai_allow_over_four',
+        '癞子代牌上限',
+        '只合计本人手牌与吃碰杠的牌。其他人的牌和牌河不占代牌名额。',
+        [
+          [false, '同种牌最多四张'],
+          [true, '允许超过四张'],
+        ],
+      ],
+      [
         'Q08',
         'guo_shui',
         '过水',
@@ -64,7 +74,7 @@ const groups = [
         'Q42',
         'tui_jin_dealer',
         '推金的公开番数',
-        '按公开牌组与杠计算，不预加硬和或来牌番。',
+        '金顶者须已开口。只算公开牌组、杠和所选庄家番。',
         [
           [true, '计庄家 1 番'],
           [false, '不计庄家番'],
@@ -74,11 +84,31 @@ const groups = [
         'Q44',
         'tui_jin_liability',
         '推金留皮承包',
-        '始终可打特殊牌不补。只调整有机会推完却留皮时的责任。',
+        '全桌每两家满 6 番才可停推。关闭后只提示推金，不记漏推或停和。',
         [
           ['any_retained', '留皮须复核'],
           ['end_with_pi_exempt', '打皮不补时本轮豁免'],
           ['off', '关闭留皮承包'],
+        ],
+      ],
+      [
+        'Q45',
+        'tui_jin_repair',
+        '漏推后补救',
+        '允许补救时，补完手中皮子或全桌够番即可解除承包。停和单独判断。',
+        [
+          [true, '允许补救'],
+          [false, '本副保留承包责任'],
+        ],
+      ],
+      [
+        'Q46',
+        'tui_jin_stop_hu',
+        '漏推者和牌资格',
+        '选择停和后，本副不能自摸、接炮或抢杠，补推后也不恢复。',
+        [
+          [false, '仍可和牌'],
+          [true, '本副停和'],
         ],
       ],
     ],
@@ -114,7 +144,7 @@ const groups = [
         'Q38',
         'xia_yu_duration',
         '下雨的时限',
-        '按每位清一色候选者分别检查。补救可撤销此前的漏打。',
+        '逐家检查。第四组开口出现异色时，解除对该家的下雨义务。',
         [
           ['every_turn', '每轮，不可补救'],
           ['next_turn', '仅下一轮'],
@@ -151,7 +181,7 @@ const groups = [
         'Q56',
         'interim_multiplier',
         '七皮、十杠的途中金顶',
-        '每家以 100 分为基数，癞子翻倍指风癞子或将癞子。',
+        '每人每副最多结算一次，不同玩家可分别达成。每家以 100 分为基数。',
         [
           ['none', '固定 100 分'],
           ['lai', '只计癞子翻倍'],
@@ -185,7 +215,7 @@ export function RuleButton({ t, rules, edit }: { t: Table; rules: Rules; edit: (
 type Props = { t: Table; rules: Rules; onChange?: (rules: Rules) => void; done?: () => void }
 export function RuleSettings({ t, rules, onChange, done }: Props) {
   const count = changes(t, rules)
-  const legacy = !onChange && t.position.replay_version === 1
+  const legacy = !onChange && (t.position.replay_version ?? 3) < 3
   return (
     <div className="rule-settings">
       <div className="row">
@@ -200,7 +230,8 @@ export function RuleSettings({ t, rules, onChange, done }: Props) {
       </div>
       <p>
         {legacy
-          ? '旧版牌谱沿用三笔各加自摸 1 番的抢杠计法。'
+          ? '旧谱按原规则重放，沿用旧版代牌、下雨、推金和途中结算。' +
+            (t.position.replay_version === 1 ? '抢杠三笔各加自摸 1 番。' : '')
           : '抢杠按大和，三家须各满 6 番。仅加杠者一笔加点炮 1 番，由加杠者承包。'}
       </p>
       <div className="rule-list">

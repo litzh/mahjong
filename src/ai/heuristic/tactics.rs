@@ -73,12 +73,7 @@ impl Plan {
         tile: Tile,
         unseen: u8,
     ) -> Option<bool> {
-        let solved = shape::solve(
-            p.mapping().unwrap(),
-            p.hand.as_deref().unwrap(),
-            p.groups(seat),
-            Some(tile),
-        );
+        let solved = shape::solve(p, p.hand.as_deref().unwrap(), p.groups(seat), Some(tile));
         let mut wait = Wait {
             tile,
             unseen,
@@ -469,7 +464,7 @@ fn last_tile_possible(
     Tile::all()
         .filter(|t| search.known[t.index()] < 4)
         .any(|t| {
-            let shapes = shape::solve(search.map, &[t], before.groups(other), Some(tile));
+            let shapes = shape::solve(before, &[t], before.groups(other), Some(tile));
             !shapes.legal.is_empty()
                 && score::judge(before, other, tile, src, &shapes, None, None).summary["can_hu"]
                     != false

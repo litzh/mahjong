@@ -30,7 +30,9 @@ pub(crate) struct Obligations {
     // 键为潜在清一色和牌者，值为未履行下雨义务的选手。
     pub missed: Seats<BTreeSet<Seat>>,
     pub rain_done: BTreeSet<(Seat, Seat)>,
+    // 留皮责任可以补救，本副曾经漏推的事实始终保留。
     pub tui_jin: BTreeSet<Seat>,
+    pub missed_push: BTreeSet<Seat>,
 }
 pub(crate) struct Evidence<'a> {
     pub hands: &'a Seats<Vec<Tile>>,
@@ -41,9 +43,9 @@ pub(crate) fn rain(p: &Position, target: Seat) -> Option<(Seat, u8)> {
         .groups(target)
         .iter()
         .filter(|m| m.open())
-        .take(3)
+        .take(if p.legacy() { 3 } else { 4 })
         .collect::<Vec<_>>();
-    if m.len() != 3 {
+    if m.len() < 3 {
         return None;
     }
     let suit = m[0].tiles.first()?.suit();
@@ -100,20 +102,36 @@ pub(crate) fn push_obligation(p: &Position, s: Seat, held_pi: usize) -> bool {
     if held_pi == 0 {
         return false;
     }
-    let fixed = per_seat(|x| push_fan(p, x));
-    let gold = s
-        .others()
-        .into_iter()
-        .any(|a| a.others().into_iter().all(|b| fixed[&a] + fixed[&b] >= 10));
-    // 八.1(7)⑥ 的解除条件覆盖全桌，缺番的两家可以都与持皮者无关。
-    gold && SEATS
-        .into_iter()
-        .any(|a| a.others().into_iter().any(|b| fixed[&a] + fixed[&b] < 6))
+    let fixed = SEATS.map(|x| push_fan(p, x));
+    s.others().into_iter().any(|a| {
+        (p.legacy() || p.openings(a) > 0)
+            && a.others()
+                .into_iter()
+                .all(|b| fixed[a.index()] + fixed[b.index()] >= 10)
+    }) && has_shortfall(fixed)
 }
 
-// 只复核已有机会却留皮的选手。缺番双方均留皮时共同承包，
-// 不要求其中一方能独自补足缺口。
-pub(crate) fn push_liability(p: &Position, s: Seat) -> bool {
+pub(crate) fn known_push(p: &Position, s: Seat, held: usize) -> bool {
+    held > 0
+        && (!p.rules.tui_jin_dealer || p.dealer.is_some())
+        && SEATS
+            .iter()
+            .all(|&x| p.complete("melds", x) && p.complete("singles", x))
+        && push_obligation(p, s, held)
+}
+
+// 六对都达标，等价于最低两家合计已达 6 番。
+fn has_shortfall(mut fixed: [u32; 4]) -> bool {
+    fixed.sort_unstable();
+    fixed[0] + fixed[1] < 6
+}
+
+pub(crate) fn push_shortfall(p: &Position) -> bool {
+    has_shortfall(SEATS.map(|s| push_fan(p, s)))
+}
+
+// 版本 1、2 只追究参与缺番组合的留皮者。
+pub(crate) fn legacy_push_liability(p: &Position, s: Seat) -> bool {
     let own = push_fan(p, s);
     s.others()
         .into_iter()
@@ -162,6 +180,9 @@ pub(crate) fn judge(
     evidence: Option<&Evidence>,
 ) -> Judgment {
     let no = |code| Judgment::rejected(src, code);
+    if p.rules.tui_jin_stop_hu && p.tui_jin_missed && p.seat() == Some(w) {
+        return no("TUI_JIN_STOP_HU");
+    }
     if src.from.is_some() && p.lai == Some(tile) {
         return no("LAI_NOT_CLAIMABLE");
     }
@@ -501,6 +522,16 @@ mod tests {
             ]),
             ..Default::default()
         };
+        assert!(!push_obligation(&p, C, 1));
+        p.melds.insert(
+            A,
+            vec![Meld {
+                kind: Kind::Peng,
+                tiles: vec![Tile(0); 3],
+                from: Some(D),
+                take: Some(Tile(0)),
+            }],
+        );
         assert!(push_obligation(&p, C, 1));
         assert!(!push_obligation(&p, C, 0));
         p.singles.get_mut(&C).unwrap().push(RED);

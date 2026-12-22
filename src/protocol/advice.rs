@@ -133,7 +133,7 @@ fn check_events(p: &Position, seat: Seat, events: &Value, rev: Option<u64>) -> R
     }
     let result = validation::validate(
         &json!({
-            "position":{"ruleset":RULESET,"rules":p.rules,"viewer":seat},
+            "position":{"ruleset":RULESET,"rules":p.rules,"replay_version":p.replay_version,"viewer":seat},
             "events":events,"checks":["order","claims","counts"]
         }),
         true,
@@ -230,7 +230,7 @@ fn check_hu(
     missing: &mut Vec<String>,
 ) -> Result<()> {
     let shapes = shape::solve(
-        p.mapping().unwrap(),
+        p,
         p.hand.as_ref().unwrap(),
         p.groups(s),
         src.from.map(|_| tile),

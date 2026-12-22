@@ -5,11 +5,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn read_position(x: &Value) -> Result<Position> {
     let mut p: Position = parse(x)?;
-    if p.replay_version == Some(1) && x.get("rules").is_none() {
-        p.rules = Rules::V1;
+    if p.legacy() {
+        let legacy = p.rules.legacy();
+        let rules = &x["rules"];
+        for key in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
+            if let Some(value) = rules.get(key)
+                && value != &json!(legacy)[key]
+            {
+                return Err(invalid("旧谱不能覆盖新版规则"));
+            }
+        }
+        p.rules = legacy;
     }
     let compatible = match p.replay_version {
-        None | Some(REPLAY_VERSION) => true,
+        None | Some(2 | REPLAY_VERSION) => true,
         Some(1) => p.rules == Rules::V1,
         _ => false,
     };
@@ -23,9 +32,14 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
         && (p.hand.is_some()
             || p.drawn.is_some()
             || p.guo_shui.is_some()
+            || p.tui_jin_missed
             || !p.xia_yu_done.is_empty())
     {
         return Err(invalid("公开视角不能提供手牌、摸牌或本人限制状态"));
+    }
+    if p.tui_jin_missed && (p.legacy() || p.rules.tui_jin_liability == rules::TuiJinLiability::Off)
+    {
+        return Err(invalid("漏推记录与本副规则不符"));
     }
     match (&p.guo_shui, p.rules.guo_shui) {
         (None, _) | (Some(GuoShuiState::All(_)), GuoShuiMode::All) => (),
@@ -422,6 +436,14 @@ fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
                         add.extend(tiles)
                     }
                     groups.melds.entry(seat).or_default().push(m);
+                    if name == "xia_yu"
+                        && !p.legacy()
+                        && groups.openings(seat) == 4
+                        && rain(&groups, seat).is_none()
+                    {
+                        missed.retain(|&(_, target), _| target != seat);
+                        uncertain.retain(|&(_, target), _| target != seat);
+                    }
                 }
             } else {
                 if name == "order" {
@@ -488,11 +510,15 @@ fn history(p: &Position, events: &[Value], name: &str) -> Result<Value> {
                                     rain_done.insert(key);
                                 }
                                 match action {
-                                    RainAction::Missed if mode != RainDuration::EveryTurnRepair => {
+                                    RainAction::Missed
+                                        if p.legacy() && mode != RainDuration::EveryTurnRepair =>
+                                    {
                                         return Ok(issue(name, "MISSED_RAIN", &path));
                                     }
                                     RainAction::Missed => {
-                                        missed.insert(key, issue(name, "MISSED_RAIN", &path));
+                                        missed
+                                            .entry(key)
+                                            .or_insert_with(|| issue(name, "MISSED_RAIN", &path));
                                     }
                                     RainAction::Met if mode == RainDuration::EveryTurnRepair => {
                                         missed.remove(&key);

@@ -327,6 +327,15 @@ function fanItems(line: Entry['lines'][number]) {
     </span>
   ))
 }
+function Liabilities({ items }: { items: Entry['liability'] }) {
+  return seats.map((s) => {
+    const reasons = items.filter((l) => l.seat === s).map((l) =>
+      l.reason === 'xia_yu' ? '未下雨陪包' : names[l.reason] + (l.kind === 'pei_bao' ? '陪包' : '承包')
+    )
+    if (!reasons.length) return null
+    return <p key={s}>{wind(s)}家 · {reasons.join('、')}</p>
+  })
+}
 export function Settlement({
   t,
   run,
@@ -398,11 +407,7 @@ export function Settlement({
               <p className="items">{fanItems(l)}</p>
             </div>
           ))}
-          {e.liability.map((l) => (
-            <p key={l.seat}>
-              {wind(l.seat)}家{l.kind === 'cheng_bao' ? '承包' : '赔包'} · {names[l.reason]}
-            </p>
-          ))}
+          <Liabilities items={e.liability} />
         </details>
       ))}
       <div className="row">

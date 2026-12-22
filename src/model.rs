@@ -272,6 +272,9 @@ pub struct Position {
     pub guo_shui: Option<GuoShuiState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub xia_yu_done: Vec<Seat>,
+    // 本人的漏推事实。即使允许补救承包，停和仍可独立生效。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tui_jin_missed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -295,6 +298,9 @@ fn previous<'de, D: serde::Deserializer<'de>>(
     Option::<Seat>::deserialize(d).map(Some)
 }
 impl Position {
+    pub(crate) fn legacy(&self) -> bool {
+        matches!(self.replay_version, Some(1 | 2))
+    }
     pub fn seat(&self) -> Option<Seat> {
         SEATS.into_iter().find(|s| s.name() == self.viewer)
     }

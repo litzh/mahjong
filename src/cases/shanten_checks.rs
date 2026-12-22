@@ -24,7 +24,7 @@ pub(super) fn run() -> Result<Value> {
         let groups = p.groups(seat);
         let map = p.mapping().ok_or_else(|| invalid("缺少指示牌"))?;
         let hand = p.hand.as_deref().ok_or_else(|| invalid("缺少手牌"))?;
-        let mut solver = Solver::new(map, groups);
+        let mut solver = Solver::new(&p, seat);
         let h = count(hand);
         let occupied = count(
             &groups

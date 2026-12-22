@@ -65,7 +65,7 @@ impl Analysis<'_> {
                     if !srcs.is_empty() {
                         let solved = shapes.get_or_insert_with(|| {
                             shape::solve(
-                                self.map,
+                                p,
                                 p.hand.as_ref().unwrap(),
                                 p.groups(self.seat),
                                 Some(tile),
@@ -136,7 +136,7 @@ pub(super) fn run(
         known,
         ordinary,
         special,
-        solver: Solver::new(map, p.groups(seat)),
+        solver: Solver::new(p, seat),
     };
     let hand = count(p.hand.as_ref().unwrap());
     let current = analysis.solver.solve(hand, analysis.limit(p));

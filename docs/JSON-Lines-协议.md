@@ -33,9 +33,9 @@
 
 ```jsonl
 {"v":1,"id":"i1","method":"engine.info","params":{}}
-{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":2}}
+{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":3}}
 {"v":1,"id":"r1","method":"rules.defaults","params":{}}
-{"id":"r1","result":{"rules":{"closed_by_openings_only":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"quan_qiu_ren_exemption":"remaining","stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"ruleset":"wuhan-2025-v0.4"},"v":1}
+{"id":"r1","result":{"rules":{"closed_by_openings_only":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"quan_qiu_ren_exemption":"remaining","stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"ruleset":"wuhan-2025-v0.4"},"v":1}
 ```
 
 ### 1.2 并发与重试
@@ -105,7 +105,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 `game.create` 必填 `game_id`、`ruleset`、`dealer`、`setup`。可选 `previous_jin_ding` 为上一副金顶和牌者的座位，首副或上副无金顶和牌者时为 `null`，创建时默认 `null`。累计分由上层维护。
 
-可选 `params.rules` 用具名字段覆盖本副默认值。`rules.defaults` 返回全部 14 项及规则集标识。完整取值见[规则配置](规则配置.md)。配置在创建时确定，后续动作不能修改。`game.view` 会在所有视角的 `position.rules` 中返回完整配置。
+可选 `params.rules` 用具名字段覆盖本副默认值。`rules.defaults` 返回全部 17 项及规则集标识。完整取值见[规则配置](规则配置.md)。配置在创建时确定，后续动作不能修改。`game.view` 会在所有视角的 `position.rules` 中返回完整配置。
 
 | `setup.kind` | 附加字段 | 语义 |
 | --- | --- | --- |
@@ -252,7 +252,8 @@ L2、L3 有评分时还会返回以下字段，见[可执行示例](../examples/
 | --- | --- |
 | `ruleset`、`viewer` | 必填。规则版本和视角，后者为 `public` 或座位。公开视角不能提交私有手牌 |
 | `rules?` | 输入允许只传覆盖项，省略则采用默认规则。分析和校验都从传入的局面读取规则 |
-| `replay_version?` | 旧谱恢复的局面标为 1，须用旧谱固定口径。新局面可省略 |
+| `replay_version?` | 旧谱恢复的局面标为 1 或 2，沿用对应版本规则。新局面可省略 |
+| `tui_jin_missed?` | 仅本人可见。本副曾经漏推时为 `true`，补救后仍保留。若 `tui_jin_stop_hu` 生效，所有来源均返回 `TUI_JIN_STOP_HU` |
 | `xia_yu_done?` | 仅本人可见。下雨时限为 `next_turn` 或 `first_chance` 时，已完成时限检查的清一色候选座位数组 |
 | `dealer?`、`previous_jin_ding?` | 庄位、上副金顶和牌者。后者省略表示未知，显式 `null` 表示确认没有 |
 | `phase?`、`actor?` | 取设计稿第 3.2 节阶段值。离线另可用 `waiting` 表示等待一张来牌的假设局面。唯一行牌人用 `actor` |
@@ -277,7 +278,7 @@ L2、L3 有评分时还会返回以下字段，见[可执行示例](../examples/
 
 ```jsonl
 {"v":1,"id":"g5","method":"game.view","params":{"game_id":"table-1","viewer":"public"}}
-{"v":1,"id":"g5","result":{"game_id":"table-1","rev":2,"position":{"ruleset":"wuhan-2025-v0.4","rules":{"closed_by_openings_only":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"quan_qiu_ren_exemption":"remaining","stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"viewer":"public","dealer":"A","previous_jin_ding":null,"phase":"turn","actor":"C","indicator":"4b","pi":["3b","4b","5z"],"lai":"5b","wall_left":82,"hand_sizes":{"A":13,"B":13,"C":11,"D":13},"melds":{"A":[],"B":[],"C":[{"type":"peng","tiles":["4t","4t","4t"],"from":"A","take":"4t"}],"D":[]},"singles":{"A":[],"B":[],"C":[],"D":[]},"rivers":{"A":[],"B":[],"C":[],"D":[]},"opened":{"A":false,"B":false,"C":true,"D":false},"open_meld_count":{"A":0,"B":0,"C":1,"D":0}}}}
+{"v":1,"id":"g5","result":{"game_id":"table-1","rev":2,"position":{"ruleset":"wuhan-2025-v0.4","rules":{"closed_by_openings_only":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"quan_qiu_ren_exemption":"remaining","stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"viewer":"public","dealer":"A","previous_jin_ding":null,"phase":"turn","actor":"C","indicator":"4b","pi":["3b","4b","5z"],"lai":"5b","wall_left":82,"hand_sizes":{"A":13,"B":13,"C":11,"D":13},"melds":{"A":[],"B":[],"C":[{"type":"peng","tiles":["4t","4t","4t"],"from":"A","take":"4t"}],"D":[]},"singles":{"A":[],"B":[],"C":[],"D":[]},"rivers":{"A":[],"B":[],"C":[],"D":[]},"opened":{"A":false,"B":false,"C":true,"D":false},"open_meld_count":{"A":0,"B":0,"C":1,"D":0}}}}
 ```
 
 可以用 `50` 张手牌、`3` 张碰牌、`1` 张指示牌和 `82` 张墙牌核对总数。A 打的 `4t` 已经在 C 的碰牌组中，A 的舍牌区为空。
@@ -410,7 +411,7 @@ L2、L3 有评分时还会返回以下字段，见[可执行示例](../examples/
 | `liability` 中每一项 | `seat,kind,reason`，分别为责任者、承包或陪包、触发原因。同一责任者即使有多个原因也只参与分摊一次 |
 | `delta` | A、B、C、D 四个座位到分值的映射，收入为正、支出为负，精确相加为零 |
 
-M16 只按公开的开口、杠和庄家 1 番检查推金，不预加硬和、自摸、点炮或番种。只有全桌每两家均满 6 番才能停止推金。打出皮子并选择 `replace:false` 时，`game.act` 正常成功。若本可继续补牌推金，留皮导致终局缺番时仍要承包。若缺番双方有机会却均留皮，且终局仍缺番，`liability` 分别列出两条 `kind:"cheng_bao"`、`reason:"tui_jin"` 的记录。`delta` 按实际承包人数平分总额。
+M16 要求金顶者已经开口。按开口、杠和配置的庄家番判断，每次单张杠先记番再复核全桌六对。打出皮子并选择 `replace:false` 合法。若仍有缺口，所有能继续推却留皮的人均记责。按 Q45 判断能否解除承包，按 Q46 独立判断本人是否停和。终局每位仍负有推金责任的非和牌者各列一条 `kind:"cheng_bao"`、`reason:"tui_jin"`。`delta` 按去重后的责任人数平分总额。
 
 R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段为下列对象。这里仅展示字段值。
 
@@ -428,9 +429,9 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 ### 8.1 牌谱
 
 - `replay.export` 传 `game_id,viewer`。普通视角返回 `{record}`，其中仅有 `replay_version,ruleset,rules,viewer,events`。允许全量导出时可用 `viewer:"full"`。只有完整记录可以还原或分支。
-- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。第 2 版 `initial` 保存 `rules,dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
+- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。第 2、3 版 `initial` 保存 `rules,dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
 - `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在指示牌已公开、庄家尚未行动的局面。原记录不变，加载失败不留下半副牌。
-- 第 2 版要求 `initial.rules` 含 14 项完整生效值，缺项、未知字段或非法值返回 `INCOMPATIBLE_REPLAY`。第 1 版完整记录须无 `initial.rules`，按旧版抢杠三笔计自摸的规则重放，分支和完整导出仍保留第 1 版。
+- 第 3 版要求 `initial.rules` 含 17 项完整生效值，第 2 版按原 14 项校验。两版均严格校验字段，缺项、未知字段或非法值返回 `INCOMPATIBLE_REPLAY`。第 1 版完整记录须无 `initial.rules`，按旧版抢杠三笔计自摸的规则重放，第 1、2 版的分支和完整导出均保留原版。
 - 公开或座位记录可以交给 `validate.history`。将 `record.rules` 传给 `position.rules`。读到历史中的私有缺口时保留未知。向线上玩家输出研究结果时，必须从**当时**的视角重新求值。
 
 ### 8.2 用例

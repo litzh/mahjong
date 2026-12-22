@@ -175,7 +175,9 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
     if (code) return ''
     return '轮到你出牌'
   }
+  const stopped = p.tui_jin_missed && p.rules.tui_jin_stop_hu
   const caution = [
+    t.duties.withheld ? (p.rules.tui_jin_repair ? '漏推 · 尚可补救' : '漏推 · 本副承包') : '',
     t.duties.push ? '推金 · 尽量杠出皮子' : '',
     ...t.duties.rain.map((i) => '下雨 · ' + '万筒条'[i]),
     p.wall_left === 13 ? '本轮不能补牌' : '',
@@ -185,6 +187,7 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
     tileName(tile) + (blockedTiles[tile] === 'blocked' ? '禁和点炮' : '须金顶')
   const limits = Object.keys(blockedTiles).map(tileLimit)
   function limitText() {
+    if (stopped) return '已漏推 · 本副停和'
     if (t.peng_peng_all_wait) return '见字和 · 仅自摸或抢杠'
     if (p.guo_shui === 'blocked') return '已过水 · 暂不能和点炮'
     if (p.guo_shui === 'jin_ding_only') return '已过水 · 点炮须金顶'
@@ -206,7 +209,9 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
             <small
               className="hu-limit"
               title={
-                t.peng_peng_all_wait
+                stopped
+                  ? '本副不能自摸、接炮或抢杠，补推后也不恢复。'
+                  : t.peng_peng_all_wait
                   ? '四组刻或杠之外能留一张癞子单钓，不能和普通点炮。'
                   : [...limits, '本人摸牌、补牌或吃碰生效后解除。抢杠不受限制。'].join('。')
               }

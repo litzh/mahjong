@@ -175,7 +175,7 @@ fn built_in_cases() {
     assert_eq!((initial.len(), added.len()), (128, 102));
     assert!(added.keys().all(|id| !initial.contains_key(id)));
     initial.extend(added);
-    assert_eq!(initial.values().sum::<usize>(), 323);
+    assert_eq!(initial.values().sum::<usize>(), 332);
     let shanten = counts(include_str!("../cases/shanten.jsonl"));
     assert_eq!(shanten.len(), 96);
     assert_eq!(shanten.values().sum::<usize>(), 140);
@@ -1106,7 +1106,7 @@ fn discard_limits_apply_to_analysis_by_source_and_respect_missing_fan() {
 fn rules_are_resolved_once_and_replayed_without_fallback() {
     let mut g = Engine::study();
     let defaults = call(&mut g, "rules", "rules.defaults", json!({}))["rules"].take();
-    assert_eq!(defaults.as_object().unwrap().len(), 14);
+    assert_eq!(defaults.as_object().unwrap().len(), 17);
     assert_eq!(defaults["gang_shang_hua_zi_mo"], true);
     assert_eq!(defaults["hai_di_zi_mo"], true);
     assert!(defaults.get("qiang_gang_fan").is_none());
@@ -1151,7 +1151,7 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
         .unwrap();
     act(&mut g, 0, "A", discard.clone());
     let full = record(&mut g, "full");
-    assert_eq!(full["replay_version"], 2);
+    assert_eq!(full["replay_version"], 3);
     assert_eq!(full["initial"]["rules"], expected);
     assert_eq!(record(&mut g, "public")["rules"], expected);
     let mut loaded = Engine::study();
@@ -1191,6 +1191,23 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
             "INCOMPATIBLE_REPLAY"
         );
     }
+    let mut v2 = full.clone();
+    v2["replay_version"] = json!(2);
+    for key in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
+        v2["initial"]["rules"].as_object_mut().unwrap().remove(key);
+    }
+    let mut legacy = Engine::study();
+    call(
+        &mut legacy,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":v2}),
+    );
+    let old = view(&mut legacy, "A");
+    assert_eq!(old["position"]["rules"]["lai_allow_over_four"], true);
+    assert_eq!(old["position"]["rules"]["pi_fan"], 0);
+    assert_eq!(old["position"]["replay_version"], 2);
+    assert_eq!(record(&mut legacy, "full"), v2);
     let mut v1 = full;
     v1["initial"].as_object_mut().unwrap().remove("rules");
     v1["replay_version"] = json!(1);
@@ -1201,7 +1218,9 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
         "replay.load",
         json!({"game_id":"g","record":v1}),
     );
-    assert_eq!(view(&mut legacy, "A")["position"]["rules"], defaults);
+    let mut legacy_defaults = defaults;
+    legacy_defaults["lai_allow_over_four"] = json!(true);
+    assert_eq!(view(&mut legacy, "A")["position"]["rules"], legacy_defaults);
     assert_eq!(view(&mut legacy, "A")["position"]["replay_version"], 1);
     assert_eq!(record(&mut legacy, "full"), v1);
 }

@@ -122,6 +122,16 @@ fn xp08_withholding_pi_and_rain_change_scores_but_do_not_remove_actions() {
         json!([{"type":"dan_gang","tile":"3b","replace":false},{"type":"discard","tile":"1w"}]);
     let rows = evaluate(p.clone(), actions.clone());
     assert!(rows.iter().all(|c| reason(c, "RETAIN_PI_RISK")));
+    // 本家和 C 原本合计 5 番。打皮不补后达到 6 番，手里还剩红中也无须再推。
+    let mut cleared = p.clone();
+    cleared["singles"]["C"] = json!(["4b"]);
+    cleared.as_object_mut().unwrap().remove("wall_left");
+    for level in [2, 3] {
+        let rows = evaluate_level(cleared.clone(), actions.clone(), level);
+        assert!(!reason(&rows[0], "RETAIN_PI_RISK"));
+        assert!(reason(&rows[0], "PUSH_PI"));
+        assert!(reason(&rows[1], "RETAIN_PI_RISK"));
+    }
     p["wall_left"] = json!(13);
     let rows = evaluate(p.clone(), actions.clone());
     assert!(!reason(&rows[0], "RETAIN_PI_RISK"));
@@ -244,6 +254,16 @@ fn interim_bonus_respects_red_rule_and_cannot_be_earned_twice() {
     p["singles"]["A"] = json!(["3b", "3b", "3b", "4b", "4b", "4b"]);
     let actions = json!([{"type":"dan_gang","tile":"5z","replace":false}]);
     assert!(reason(&evaluate(p.clone(), actions.clone())[0], "INTERIM"));
+    // B 已有十杠，不妨碍 A 获得七皮的计分奖励。
+    let mut other = p.clone();
+    other["melds"]["B"] = json!([{"type":"an_gang"},{"type":"an_gang"},{"type":"an_gang"}]);
+    other["singles"]["B"] = json!(["5b", "5b"]);
+    for level in [2, 3] {
+        assert!(reason(
+            &evaluate_level(other.clone(), actions.clone(), level)[0],
+            "INTERIM"
+        ));
+    }
     p["rules"] = json!({"qi_pi_red":false});
     assert!(!reason(&evaluate(p.clone(), actions.clone())[0], "INTERIM"));
     p["rules"] = json!({});

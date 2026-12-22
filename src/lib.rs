@@ -21,7 +21,7 @@ pub use serde_json::Value;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-pub const REPLAY_VERSION: u8 = 2;
+pub const REPLAY_VERSION: u8 = 3;
 pub const RULESET: &str = "wuhan-2025-v0.4";
 type Result<T> = std::result::Result<T, Value>;
 

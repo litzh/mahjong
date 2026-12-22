@@ -1,7 +1,7 @@
 //! 固定牌组以外的牌型距离。只看本人实牌容量，不读牌河、对手、番数或牌墙。
 //! 每个状态同时记最优目标缺哪些牌、多哪些牌，合并并列拆法，避免反复试舍。
 use crate::{
-    model::{Kind, Meld},
+    model::{Kind, Position, Seat},
     tiles::{Mapping, Tile},
 };
 use serde::Serialize;
@@ -121,7 +121,7 @@ struct Suit {
 
 impl Suit {
     // 按牌面递增扫描。一次决定以本牌起头的所有顺子、本牌的刻子和将。
-    // 允许重复的逻辑刻子，但超过实牌上限的部分只能由癞子代替。
+    // 先检查逻辑张数，再枚举实际牌与癞子各自的用量。
     fn solve(self, solver: &Solver) -> Entries {
         let mut rows = vec![(State::default(), Match::default())];
         let end = if self.index == 3 { 7 } else { 9 };
@@ -147,6 +147,9 @@ impl Suit {
                     for triplet in 0..=remaining - run {
                         for pair in 0..=u8::from(can_pair && s.pair == 0) {
                             let want = s.now + run + triplet * 3 + pair * 2;
+                            if !solver.allow_over_four && want > solver.capacity[t.index()] {
+                                continue;
+                            }
                             // 258 将至少保留一张本牌。若将牌就是癞子本身，
                             // 两张本牌均计入癞子额度，由整手路线检查上限。
                             let min_real =
@@ -254,6 +257,7 @@ pub(crate) struct Solver {
     map: Mapping,
     sets: u8,
     capacity: Counts,
+    allow_over_four: bool,
     peng: bool,
     qing: [bool; 3],
     jiang: bool,
@@ -262,17 +266,16 @@ pub(crate) struct Solver {
 }
 
 impl Solver {
-    pub fn new(map: Mapping, groups: &[Meld]) -> Self {
-        let mut capacity = [4; 34];
-        capacity[map.indicator.index()] -= 1;
+    pub fn new(p: &Position, seat: Seat) -> Self {
+        let map = p.mapping().expect("计算向听时已知指示牌");
+        let groups = p.groups(seat);
+        let capacity = crate::shape::capacity(groups);
         let fixed = groups.iter().flat_map(|g| g.tiles.iter().copied());
-        for t in fixed.clone() {
-            capacity[t.index()] -= 1;
-        }
         Self {
             map,
             sets: 4 - groups.len() as u8,
             capacity,
+            allow_over_four: p.rules.lai_allow_over_four,
             peng: groups.iter().all(|m| m.kind != Kind::Chi),
             qing: std::array::from_fn(|s| fixed.clone().all(|t| t.suit() as usize == s)),
             jiang: fixed.clone().all(Tile::is_jiang),
@@ -346,7 +349,11 @@ impl Solver {
         let scatter = |allowed: fn(Tile) -> bool| {
             let mut v = Match::default();
             let mut capacity = 0;
+            let mut logical = 0;
             for t in Tile::all() {
+                if !self.map.pi.contains(&t) && allowed(t) {
+                    logical += self.capacity[t.index()];
+                }
                 let (n, cap) = if t == lai {
                     (held, limit)
                 } else if !self.map.pi.contains(&t) && allowed(t) {
@@ -364,7 +371,7 @@ impl Solver {
             if v.kept == size {
                 v.need = 0;
             }
-            (capacity >= size).then_some(v)
+            (capacity >= size && (self.allow_over_four || logical >= size)).then_some(v)
         };
         let jiang = if self.jiang {
             scatter(Tile::is_jiang)
@@ -403,7 +410,7 @@ impl Solver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape;
+    use crate::{model::Meld, shape};
 
     #[test]
     fn every_indicator_agrees_with_the_hu_solver_on_completion_tiles() {
@@ -419,7 +426,12 @@ mod tests {
             });
             let pair = Tile(suit * 9 + 7);
             let start = Tile(indicator.suit() * 9 + 1);
-            let mut solver = Solver::new(map, &groups);
+            let p = Position {
+                indicator: Some(indicator),
+                melds: [(Seat::A, groups.to_vec())].into(),
+                ..Default::default()
+            };
+            let mut solver = Solver::new(&p, Seat::A);
             for hand in [
                 [pair, pair, start, start.offset(1)],
                 [pair, map.lai, start, start.offset(1)],
@@ -427,7 +439,7 @@ mod tests {
             ] {
                 let before = solver.solve(count(&hand), 4);
                 for tile in Tile::all() {
-                    let shapes = shape::solve(map, &hand, &groups, Some(tile));
+                    let shapes = shape::solve(&p, &hand, &groups, Some(tile));
                     let small_or_big = shapes
                         .legal
                         .iter()

@@ -271,6 +271,7 @@ fn configured_round_keeps_rules_on_replay_branch_and_next_deal() {
     let settings: Settings = serde_json::from_value(
         json!({"human":"A","dealer":"A","policy":"basic","seed":"42",
             "rules":{"gang_shang_hua_zi_mo":false,"hai_di_zi_mo":false,"guo_shui":"same_tile",
+                "lai_allow_over_four":true,"tui_jin_repair":false,"tui_jin_stop_hu":true,
                 "peng_peng_all_wait":"four_open","pi_fan":0,"qi_pi_red":false,
                 "quan_qiu_ren_exemption":"include_discard_allow_pi","xia_yu_tiles":"all_suited",
                 "xia_yu_duration":"first_chance","tui_jin_dealer":false,
@@ -304,6 +305,29 @@ fn configured_round_keeps_rules_on_replay_branch_and_next_deal() {
     assert_eq!(
         t.next(new_id()).unwrap().archive()["record"]["initial"]["rules"],
         rules
+    );
+    let mut v2 = saved.clone();
+    v2["record"]["replay_version"] = json!(2);
+    v2["record"]["steps"] = json!([]);
+    for key in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
+        v2["record"]["initial"]["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        v2["session"]["config"]["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    let old = Table::restore(new_id(), &v2, None).unwrap();
+    assert_eq!(old.archive()["record"], v2["record"]);
+    assert_eq!(
+        old.snapshot(false).unwrap()["position"]["rules"]["lai_allow_over_four"],
+        true
+    );
+    assert_eq!(
+        old.branch(new_id(), 0).unwrap().archive()["record"],
+        v2["record"]
     );
     saved["session"]["config"]["rules"]["pi_fan"] = json!(1);
     assert!(Table::restore(new_id(), &saved, None).is_err());

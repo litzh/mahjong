@@ -76,6 +76,7 @@ type Position = {
   dealer: Seat
   wall_left: number
   hand: string[]
+  tui_jin_missed?: boolean
   guo_shui?: GuoShui | Record<string, GuoShui>
   hand_sizes: BySeat<number>
   indicator: string
@@ -101,7 +102,7 @@ export type Table = {
   events: GameEvent[]
   hands?: BySeat<string[]>
   outcome?: Outcome
-  duties: { push: boolean; rain: number[] }
+  duties: { push: boolean; rain: number[]; withheld: boolean }
   winning_shape?: {
     tile: string
     size: string
@@ -234,6 +235,7 @@ export const names: Record<string, string> = {
   NO_UNSEEN_COPIES: '无未见牌',
   PENG_PENG_HU_SELF_DRAW_ONLY: '见字和，仅可自摸或抢杠',
   GUO_SHUI_JIN_DING_ONLY: '已过水，只能和金顶点炮',
+  TUI_JIN_STOP_HU: '漏推后本副停和',
   GUO_SHUI_BLOCKED: '已放过金顶，暂不能和点炮',
   INVALID_SHAPE: '牌型不成立',
   NOT_COMPLETE: '牌型不成立',

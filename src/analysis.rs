@@ -72,12 +72,7 @@ fn waits(p: &Position, s: Seat, counts: &[u8; 34], args: &Value) -> Result<Vec<V
     let mut list = vec![];
     let srcs = sources(args, s)?;
     for tile in selected(args)? {
-        let shapes = shape::solve(
-            p.mapping().unwrap(),
-            p.hand.as_ref().unwrap(),
-            p.groups(s),
-            Some(tile),
-        );
+        let shapes = shape::solve(p, p.hand.as_ref().unwrap(), p.groups(s), Some(tile));
         if !shapes.formed && args.get("tiles").is_none() {
             continue;
         }
@@ -122,6 +117,17 @@ pub(crate) fn after_discard(p: &Position, s: Seat, act: &Action) -> Position {
     };
     let h = after.hand.as_mut().unwrap();
     h.remove(h.iter().position(|&t| t == tile).unwrap());
+    // 只在公开证据充分时，把候选舍牌导致的停和带入后续听张分析。
+    if p.rules.tui_jin_stop_hu && !act.requires_replacement() {
+        let map = p.mapping().unwrap();
+        let held = h.iter().filter(|t| map.pi.contains(t)).count();
+        if p.rules
+            .review_retained_pi(map.pi.contains(&tile), p.wall_left.is_some_and(|n| n > 13))
+            && score::known_push(&after, s, held)
+        {
+            after.tui_jin_missed = true;
+        }
+    }
     after
 }
 
@@ -211,7 +217,7 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
             return Err(invalid("加入来牌后的组合张数应为 14"));
         }
         let shapes = shape::solve(
-            mapping,
+            &p,
             p.hand.as_ref().unwrap(),
             p.groups(s),
             p.drawn.is_none().then_some(tile),
@@ -229,7 +235,7 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
         if let Some(events) = args.get("events") {
             // 事件截至当前局面。以片段起点为基准，不能在终点局面上重复累加。
             let checked = validation::validate(
-                &json!({"position":{"ruleset":RULESET,"rules":p.rules,"viewer":s},"events":events}),
+                &json!({"position":{"ruleset":RULESET,"rules":p.rules,"replay_version":p.replay_version,"viewer":s},"events":events}),
                 true,
             )?;
             if checked["checks"]
@@ -295,12 +301,7 @@ pub(crate) fn wins(p: &Position, s: Seat, tile: Tile, replacement: bool) -> Opti
     if p.openings(s) == 0 {
         return Some(false);
     }
-    let solved = shape::solve(
-        p.mapping().unwrap(),
-        p.hand.as_ref().unwrap(),
-        p.groups(s),
-        Some(tile),
-    );
+    let solved = shape::solve(p, p.hand.as_ref().unwrap(), p.groups(s), Some(tile));
     let can = |kind, from| {
         score::judge(
             p,
@@ -332,7 +333,7 @@ pub(crate) fn wins(p: &Position, s: Seat, tile: Tile, replacement: bool) -> Opti
 
 // 评测只采集已开口、等待来牌的本人视角。不让机器人记忆或估分改变统计口径。
 pub(crate) fn live_wait(p: &Position, s: Seat) -> Result<Option<bool>> {
-    let mut solver = shanten::Solver::new(p.mapping().unwrap(), p.groups(s));
+    let mut solver = shanten::Solver::new(p, s);
     let distance = hand_progress(p, s, &mut solver).ordinary;
     if distance.shanten != 0 {
         return Ok(Some(false));

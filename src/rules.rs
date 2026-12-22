@@ -86,6 +86,7 @@ pub struct Rules {
     pub hai_di_zi_mo: bool,
     pub guo_shui: GuoShuiMode,
     pub peng_peng_all_wait: AllWait,
+    pub lai_allow_over_four: bool,
     #[serde(deserialize_with = "pi_fan")]
     pub pi_fan: u8,
     pub qi_pi_red: bool,
@@ -94,6 +95,8 @@ pub struct Rules {
     pub xia_yu_duration: RainDuration,
     pub tui_jin_dealer: bool,
     pub tui_jin_liability: TuiJinLiability,
+    pub tui_jin_repair: bool,
+    pub tui_jin_stop_hu: bool,
     pub closed_by_openings_only: bool,
     pub stack_multipliers: bool,
     pub interim_multiplier: InterimMultiplier,
@@ -108,7 +111,7 @@ fn pi_fan<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
 
 impl Default for Rules {
     fn default() -> Self {
-        Self::V1
+        Self::CURRENT
     }
 }
 impl Rules {
@@ -119,6 +122,7 @@ impl Rules {
         hai_di_zi_mo: true,
         guo_shui: GuoShuiMode::All,
         peng_peng_all_wait: AllWait::Shape,
+        lai_allow_over_four: true,
         pi_fan: 1,
         qi_pi_red: true,
         quan_qiu_ren_exemption: QuanQiuRen::Remaining,
@@ -126,10 +130,33 @@ impl Rules {
         xia_yu_duration: RainDuration::EveryTurn,
         tui_jin_dealer: true,
         tui_jin_liability: TuiJinLiability::AnyRetained,
+        tui_jin_repair: true,
+        tui_jin_stop_hu: false,
         closed_by_openings_only: false,
         stack_multipliers: true,
         interim_multiplier: InterimMultiplier::None,
     };
+
+    const CURRENT: Self = Self {
+        lai_allow_over_four: false,
+        ..Self::V1
+    };
+
+    // 旧谱没有代牌上限和漏推处罚开关，不能套用新局默认值。
+    pub(crate) fn legacy(mut self) -> Self {
+        self.lai_allow_over_four = true;
+        self.tui_jin_repair = true;
+        self.tui_jin_stop_hu = false;
+        self
+    }
+
+    pub(crate) fn v2_fields(self) -> serde_json::Value {
+        let mut fields = serde_json::json!(self);
+        for k in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
+            fields.as_object_mut().unwrap().remove(k);
+        }
+        fields
+    }
 
     // serde 默认也接受按字段顺序排列的数组。协议只接受具名覆盖项。
     pub(crate) fn read_object<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

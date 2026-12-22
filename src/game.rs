@@ -35,7 +35,7 @@ pub(crate) struct Game {
     #[cfg(feature = "web")]
     pub(crate) winning_shape: Option<Value>,
     obligations: Obligations,
-    paid: bool,
+    interim_paid: BTreeSet<Seat>,
 }
 fn take(h: &mut Vec<Tile>, t: Tile) {
     h.remove(h.iter().position(|&x| x == t).expect("已核对持牌"));
@@ -76,9 +76,9 @@ impl Game {
         initial["rules"] = json!(rules);
         initial["dealer"] = p["dealer"].clone();
         initial["previous_jin_ding"] = p["previous_jin_ding"].clone();
-        Self::start(string(p, "game_id")?.to_owned(), initial)
+        Self::start(string(p, "game_id")?.to_owned(), initial, REPLAY_VERSION)
     }
-    fn start(id: String, initial: Value) -> Result<Self> {
+    fn start(id: String, initial: Value, version: u8) -> Result<Self> {
         let dealer: Seat = parse(&initial["dealer"])?;
         let prev: Option<Seat> = parse(&initial["previous_jin_ding"])?;
         let wall: Vec<Tile> = parse(&initial["wall"])?;
@@ -95,14 +95,15 @@ impl Game {
         }
         // 四家拿齐 53 张后，下一张立即亮出。庄家按正常行牌规则行动。
         let map = Mapping::new(wall[53]);
+        let rules = match version {
+            1 => Rules::V1,
+            2 => parse::<Rules>(&initial["rules"])?.legacy(),
+            _ => parse(&initial["rules"])?,
+        };
         let board = Position {
             ruleset: RULESET.into(),
-            replay_version: initial.get("rules").is_none().then_some(1),
-            rules: initial
-                .get("rules")
-                .map(parse)
-                .transpose()?
-                .unwrap_or(Rules::V1),
+            replay_version: (version != REPLAY_VERSION).then_some(version),
+            rules,
             viewer: "public".into(),
             dealer: Some(dealer),
             previous_jin_ding: Some(prev),
@@ -134,7 +135,7 @@ impl Game {
             #[cfg(feature = "web")]
             winning_shape: None,
             obligations: Obligations::default(),
-            paid: false,
+            interim_paid: BTreeSet::new(),
         };
         g.emit(json!({"type":"started","dealer":dealer,"dice":g.initial["dice"],"wall_left":g.wall.len(),"private":g.hands}));
         g.emit(json!({"type":"indicator","indicator":map.indicator,"pi":map.pi,"lai":map.lai}));
@@ -183,6 +184,7 @@ impl Game {
             p.viewer = s.name().into();
             p.hand = Some(self.hands[&s].clone());
             p.guo_shui = self.guo_shui.get(&s).cloned();
+            p.tui_jin_missed = self.obligations.missed_push.contains(&s);
             p.xia_yu_done = self
                 .obligations
                 .rain_done
@@ -194,6 +196,10 @@ impl Game {
             }
         }
         p
+    }
+    #[cfg(feature = "web")]
+    pub(crate) fn push_pending(&self, seat: Seat) -> bool {
+        !self.board.legacy() && self.obligations.tui_jin.contains(&seat)
     }
     pub fn evaluate(&self, seat: Seat, profile: ai::Profile) -> Result<ai::Evaluation> {
         profile.evaluate(&ai::DecisionInput {
@@ -251,8 +257,11 @@ impl Game {
         result.can_hu().then_some(result)
     }
     fn judgment(&self, s: Seat, t: Tile, src: Source, settle: bool) -> score::Judgment {
+        if self.board.rules.tui_jin_stop_hu && self.obligations.missed_push.contains(&s) {
+            return score::Judgment::rejected(src, "TUI_JIN_STOP_HU");
+        }
         let shapes = shape::solve(
-            self.map,
+            &self.board,
             &self.hands[&s],
             self.board.groups(s),
             src.from.map(|_| t),
@@ -313,7 +322,7 @@ impl Game {
             json!({"type":"draw","seat":s,"tile":t,"source":source,"wall_left":self.wall.len()}),
         )
     }
-    // 在取走打出的牌以前判断本次是否有机会推金。海底摸牌不进入此处。
+    // 手牌已扣除所打的牌，补摸尚未进行。零张时补摸的新皮不算前一次留皮。
     fn check_push(&mut self, s: Seat, tile: Tile, replace: bool) {
         if self.board.rules.tui_jin_liability == rules::TuiJinLiability::Off {
             return;
@@ -321,9 +330,10 @@ impl Game {
         let hand = &self.hands[&s];
         let held = hand.iter().filter(|t| self.map.pi.contains(t)).count();
         let played_pi = self.map.pi.contains(&tile);
-        if held <= usize::from(played_pi) {
-            // 已杠完所留的皮子。随后新摸入的皮子要等有机会打出时再判断。
-            self.obligations.tui_jin.remove(&s);
+        if held == 0 {
+            if self.board.rules.tui_jin_repair {
+                self.obligations.tui_jin.remove(&s);
+            }
             return;
         }
         // 补牌后仍可继续推。余 13 张打出一张皮子后不能再补，已尽本回合义务。
@@ -338,6 +348,9 @@ impl Game {
         }
         if score::push_obligation(&self.board, s, held) {
             self.obligations.tui_jin.insert(s);
+            if !self.board.legacy() {
+                self.obligations.missed_push.insert(s);
+            }
         }
     }
     fn check_rain(&mut self, s: Seat, t: Tile) {
@@ -370,12 +383,22 @@ impl Game {
         self.emit(json!({"type":"settled","entry":entry}));
         self.entries.push(entry)
     }
-    fn interim(&mut self, s: Seat) {
+    // 每次开口或杠牌都会改变公开番，及时解除已经补足的全桌缺口。
+    fn after_exposure(&mut self, s: Seat) {
+        if !self.board.legacy()
+            && self.board.rules.tui_jin_repair
+            && !self.obligations.tui_jin.is_empty()
+            && !score::push_shortfall(&self.board)
+        {
+            self.obligations.tui_jin.clear();
+        }
         let (pi, total) = self.board.gang_counts(s);
-        if self.paid || (pi < 7 && total < 10) {
+        if (pi < 7 && total < 10)
+            || (self.board.legacy() && !self.interim_paid.is_empty())
+            || !self.interim_paid.insert(s)
+        {
             return;
         }
-        self.paid = true;
         self.record(score::interim(
             &self.board,
             s,
@@ -385,16 +408,26 @@ impl Game {
     fn meld(&mut self, s: Seat, m: Meld) {
         self.board.melds.get_mut(&s).unwrap().push(m.clone());
         self.emit(json!({"type":"meld","seat":s,"meld":m}));
-        self.interim(s)
+        if !self.board.legacy()
+            && self.board.openings(s) == 4
+            && score::rain(&self.board, s).is_none()
+        {
+            self.obligations.missed.remove(&s);
+            self.obligations
+                .rain_done
+                .retain(|&(_, target)| target != s);
+        }
+        self.after_exposure(s)
     }
     fn finish(&mut self, winner: Option<Seat>) {
         let mut source = None;
         let mut prev = None;
         if let Some(w) = winner {
-            // 若后续行牌已使各家达标，先前留皮不再造成起和番数不足。
-            self.obligations
-                .tui_jin
-                .retain(|&s| score::push_liability(&self.board, s));
+            if self.board.legacy() {
+                self.obligations
+                    .tui_jin
+                    .retain(|&s| score::legacy_push_liability(&self.board, s));
+            }
             let (t, src) = self.source().unwrap();
             source = Some(src);
             let j = self.hu(w, true).expect("已通过和牌检查");
@@ -445,8 +478,8 @@ impl Game {
         self.drawn = None;
         match a {
             Discard { tile } => {
-                self.check_push(s, tile, false);
                 take(self.hands.get_mut(&s).unwrap(), tile);
+                self.check_push(s, tile, false);
                 self.board.pending = Some(Pending { from: s, tile });
                 self.check_rain(s, tile);
                 self.emit(json!({"type":"discard","seat":s,"tile":tile}));
@@ -454,11 +487,16 @@ impl Game {
                 self.actor = None
             }
             DanGang { tile, replace } => {
-                self.check_push(s, tile, replace);
                 take(self.hands.get_mut(&s).unwrap(), tile);
+                if self.board.legacy() {
+                    self.check_push(s, tile, replace);
+                }
                 self.board.singles.get_mut(&s).unwrap().push(tile);
+                if !self.board.legacy() {
+                    self.check_push(s, tile, replace);
+                }
                 self.emit(json!({"type":"dan_gang","seat":s,"tile":tile,"replace":replace}));
-                self.interim(s);
+                self.after_exposure(s);
                 if !replace {
                     self.check_rain(s, tile)
                 }
@@ -605,7 +643,7 @@ impl Game {
             g.kind = Kind::JiaGang;
             let msg = json!({"type":"meld","seat":from,"meld":g});
             self.emit(msg);
-            self.interim(from);
+            self.after_exposure(from);
             self.draw(from, true)
         } else {
             self.board.rivers.get_mut(&from).unwrap().push(tile);
@@ -743,6 +781,11 @@ impl Game {
             if initial["rules"] != json!(rules) {
                 return Err(bad());
             }
+        } else if r["replay_version"] == 2 {
+            let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
+            if initial["rules"] != rules.v2_fields() {
+                return Err(bad());
+            }
         } else if r["replay_version"] != 1 || initial.get("rules").is_some() {
             return Err(bad());
         }
@@ -769,7 +812,11 @@ impl Game {
             }
             _ => return Err(bad()),
         }
-        let mut g = Self::start(string(p, "game_id")?.into(), initial)?;
+        let mut g = Self::start(
+            string(p, "game_id")?.into(),
+            initial,
+            parse(&r["replay_version"])?,
+        )?;
         for (i, step) in steps.iter().take(until).enumerate() {
             let mismatch = || json!({"code":"REPLAY_MISMATCH","message":"重放结果与记录不一致","details":{"rev":i+1}});
             let method = string(step, "method")?;

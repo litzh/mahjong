@@ -44,7 +44,7 @@ fn setup(x: Setup) -> Result<Game> {
             let i = wall.iter().position(|t| t == &ind.code()).unwrap();
             wall.swap(i, 53);
         }
-        return Game::start("fixture".into(), initial);
+        return Game::start("fixture".into(), initial, REPLAY_VERSION);
     }
     let map = Mapping::new(x.indicator.ok_or_else(|| invalid("缺少指示牌"))?);
     g.actor = Some(actor);
@@ -134,7 +134,7 @@ fn observe(g: &Game) -> Value {
     let mut r = json!({"phase":g.phase,"actor":g.actor,"wall_left":g.wall.len(),"drawn":g.drawn,"indicator":g.board.indicator,
         "pi":g.board.pi,"lai":g.board.lai,"pending":g.board.pending,"sea":g.sea,"entries":g.entries.len(),"outcome":g.outcome,
         "missed":g.obligations.missed,"missed_count":g.obligations.missed.len(),
-        "withheld":g.obligations.tui_jin,"previous_jin_ding":g.board.previous_jin_ding});
+        "withheld":g.obligations.tui_jin,"missed_push":g.obligations.missed_push,"previous_jin_ding":g.board.previous_jin_ding});
     if let Some(e) = g.entries.last() {
         r["last_entry"] = e.clone()
     }

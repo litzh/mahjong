@@ -155,10 +155,13 @@ impl Table {
             args["until_rev"] = json!(n)
         }
         let game = Game::load(&args)?;
-        if archive["session"]["config"].get("rules").is_none() {
-            // 旧存档未写入此字段。完整牌谱始终是恢复规则的依据。
+        // 早期存档未写入此字段，或只存了当时的 14 项。完整牌谱是恢复规则的依据。
+        if data["config"].get("rules").is_none()
+            || (game.replay_version() <= 2 && data["config"]["rules"] == game.rules().v2_fields())
+        {
             session.config.rules = game.rules();
-        } else if session.config.rules != game.rules() {
+        }
+        if session.config.rules != game.rules() {
             return Err(invalid("牌谱与对局规则不匹配"));
         }
         Ok(Self { game, session })
@@ -198,13 +201,14 @@ impl Table {
         view["perception_presets"] = json!(ai::perception::Perception::PRESETS);
         view["events"] = json!(self.game.visible_events(Some(s), -1));
         view["needs_input"] = json!(Self::waits_for_player(&actions));
-        view["duties"] = json!({"push":duty.push,"rain":duty.rain});
+        view["duties"] =
+            json!({"push":duty.push,"rain":duty.rain,"withheld":self.game.push_pending(s)});
         view["peng_peng_all_wait"] = json!(
             !self.ended()
                 && position.openings(s) > 0
                 && position.rules.limits_all_wait(position.openings(s))
                 && shape::peng_peng_all_wait(
-                    position.mapping().unwrap(),
+                    &position,
                     position.hand.as_ref().unwrap(),
                     position.groups(s)
                 )

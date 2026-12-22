@@ -1,6 +1,6 @@
 //! 枚举癞子的无序代牌方案，再按普通牌型和特殊牌型分别检查。
 use crate::{
-    model::{Kind, Meld},
+    model::{Kind, Meld, Position},
     tiles::{Mapping, Tile},
 };
 
@@ -44,10 +44,12 @@ struct Search<'a> {
     melds: &'a [Meld],
     natural: [u8; 34],
     result: Shapes,
+    legacy: bool,
 }
 fn assign(
     mapping: Mapping,
     count: usize,
+    capacity: &[u8; 34],
     c: [u8; 34],
     chosen: &mut Vec<Tile>,
     visit: &mut impl FnMut([u8; 34], &[Tile]),
@@ -59,13 +61,13 @@ fn assign(
     let start = chosen.last().map_or(0, |t| t.0);
     for i in start..34 {
         let t = Tile(i);
-        if mapping.pi.contains(&t) {
+        if mapping.pi.contains(&t) || c[t.index()] >= capacity[t.index()] {
             continue;
         }
         let mut next = c;
         next[i as usize] += 1;
         chosen.push(t);
-        assign(mapping, count, next, chosen, visit);
+        assign(mapping, count, capacity, next, chosen, visit);
         chosen.pop();
     }
 }
@@ -102,21 +104,28 @@ pub(crate) fn group(p: &crate::Value) -> crate::Result<crate::Value> {
     }
     let mut options = vec![];
     if !tiles.iter().any(|t| mapping.pi.contains(t)) {
-        assign(mapping, count, natural, &mut vec![], &mut |c, chosen| {
-            if requested.as_deref().is_some_and(|q| q != chosen) {
-                return;
-            }
-            let valid = match kind {
-                "meld" => split(c),
-                "pair" => {
-                    Tile::all().any(|t| c[t.index()] == 2 && valid_jiang(t, &natural, mapping))
+        assign(
+            mapping,
+            count,
+            &[4; 34],
+            natural,
+            &mut vec![],
+            &mut |c, chosen| {
+                if requested.as_deref().is_some_and(|q| q != chosen) {
+                    return;
                 }
-                _ => true,
-            };
-            if valid {
-                options.push(json!({"as":chosen,"hard":chosen.iter().all(|&x|x==mapping.lai)}))
-            }
-        });
+                let valid = match kind {
+                    "meld" => split(c),
+                    "pair" => {
+                        Tile::all().any(|t| c[t.index()] == 2 && valid_jiang(t, &natural, mapping))
+                    }
+                    _ => true,
+                };
+                if valid {
+                    options.push(json!({"as":chosen,"hard":chosen.iter().all(|&x|x==mapping.lai)}))
+                }
+            },
+        );
     }
     Ok(json!({"valid":!options.is_empty(),"options":options}))
 }
@@ -152,6 +161,8 @@ impl Search<'_> {
             }
             c[i] += 2;
         }
+        // 乱将可单独和牌，叠加清一色仍须能拆成四组一对。
+        let qing = qing && (basic || self.legacy);
         if !(basic || feng || jiang) {
             return;
         }
@@ -191,9 +202,19 @@ impl Search<'_> {
         })
     }
 }
+/// 代牌只受本人固定面子影响。牌河、他家明牌和单张杠不占逻辑容量。
+pub(crate) fn capacity(melds: &[Meld]) -> [u8; 34] {
+    let mut left = [4; 34];
+    for t in melds.iter().flat_map(|m| &m.tiles) {
+        left[t.index()] -= 1;
+    }
+    left
+}
+
 /// 来牌前能否留出一张癞子单钓，其余牌全部组成刻子或杠。
 /// 每种普通牌补成整刻所需的癞子数是固定的，多出的三张癞子可自成一刻。
-pub(crate) fn peng_peng_all_wait(mapping: Mapping, hand: &[Tile], melds: &[Meld]) -> bool {
+pub(crate) fn peng_peng_all_wait(p: &Position, hand: &[Tile], melds: &[Meld]) -> bool {
+    let mapping = p.mapping().unwrap();
     if hand.len() + 3 * melds.len() != 13
         || !hand.contains(&mapping.lai)
         || melds.iter().any(|m| m.kind == Kind::Chi)
@@ -208,16 +229,22 @@ pub(crate) fn peng_peng_all_wait(mapping: Mapping, hand: &[Tile], melds: &[Meld]
         counts[t.index()] += 1;
     }
     let lai = std::mem::take(&mut counts[mapping.lai.index()]);
+    if !p.rules.lai_allow_over_four {
+        let left = capacity(melds);
+        if counts
+            .iter()
+            .zip(left)
+            .any(|(&n, cap)| n > 3 || n > 0 && cap < 3)
+        {
+            return false;
+        }
+    }
     counts.iter().map(|n| (3 - n % 3) % 3).sum::<usize>() < lai
 }
 
 /// 已摸到手里的牌不再传入 incoming。听牌分析、点炮和抢杠传入未入手的来牌。
-pub(crate) fn solve(
-    mapping: Mapping,
-    hand: &[Tile],
-    melds: &[Meld],
-    incoming: Option<Tile>,
-) -> Shapes {
+pub(crate) fn solve(p: &Position, hand: &[Tile], melds: &[Meld], incoming: Option<Tile>) -> Shapes {
+    let mapping = p.mapping().expect("判和时已知指示牌");
     let mut result = Shapes::default();
     if hand.len() + usize::from(incoming.is_some()) + 3 * melds.len() != 14 {
         return result;
@@ -237,16 +264,23 @@ pub(crate) fn solve(
     if result.lai_count > 4 {
         return result;
     }
-    result.peng_peng_all_wait = incoming.is_some() && peng_peng_all_wait(mapping, hand, melds);
+    result.peng_peng_all_wait = incoming.is_some() && peng_peng_all_wait(p, hand, melds);
     let mut search = Search {
         mapping,
         melds,
         natural,
         result,
+        legacy: p.legacy(),
+    };
+    let left = if p.rules.lai_allow_over_four {
+        [u8::MAX; 34]
+    } else {
+        capacity(melds)
     };
     assign(
         mapping,
         search.result.lai_count,
+        &left,
         natural,
         &mut vec![],
         &mut |c, chosen| search.check(c, chosen),
