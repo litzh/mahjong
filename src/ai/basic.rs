@@ -15,9 +15,7 @@ pub(crate) fn duties(p: &Position, s: Seat) -> Duties {
     let held = hand.iter().filter(|t| map.pi.contains(t)).count();
     let mut rain = vec![];
     for other in s.others() {
-        if let Some((from, suit)) = score::rain(p, other)
-            && from != s
-            && !p.xia_yu_done.contains(&other)
+        if let Some(suit) = score::rain_duty(p, s, other)
             && !rain.contains(&suit)
             && hand.iter().any(|&t| p.rules.rain_tile(map, suit, t))
         {

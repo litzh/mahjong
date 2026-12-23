@@ -202,6 +202,7 @@ pub enum Reason {
     DiscardRisk,
     FeedSuit,
     FullHandLiability,
+    RainExemption,
     AssistOpponent,
     ReduceClosedLoss,
     BelowCutoff,

@@ -413,7 +413,8 @@ export function Settlement({
 }) {
   const o = t.outcome!,
     h = t.session.config.human,
-    shape = t.winning_shape
+    shape = t.winning_shape,
+    rainExempt = o.entries.find((e) => e.rain_exempt)?.rain_exempt
   return (
     <div className="settlement">
       {t.competition && <CompetitionSummary t={t} />}
@@ -424,6 +425,7 @@ export function Settlement({
             (o.source?.type === 'dian_pao' ? wind(o.source.from!) + '家点炮' : names[o.source!.type])
           : '荒庄'}
       </h3>
+      {rainExempt && <p className="shape">{wind(rainExempt)}家本张按要求下雨，免全求人承包。</p>}
       {shape && (
         <p className="shape">
           {[

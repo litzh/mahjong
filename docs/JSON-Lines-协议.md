@@ -35,7 +35,7 @@
 
 ```jsonl
 {"v":1,"id":"i1","method":"engine.info","params":{}}
-{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":5}}
+{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":6}}
 {"v":1,"id":"r1","method":"rules.defaults","params":{}}
 {"id":"r1","result":{"rules":{"closed_by_openings_only":false,"dealer_continues":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"qiang_gang_fan":"dian_pao","quan_qiu_ren_da_hu":true,"stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"ruleset":"wuhan-2025-v0.4"},"v":1}
 ```
@@ -172,6 +172,8 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 `profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`。`style` 仅支持 `balanced`。L0 至 L3 的 `version` 为 1，L4 支持 1 至 9。省略版本时使用第 4 版，第 5 至 9 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
 
 全求人计番与承包分别处理。四组明开、单钓点炮和时默认在 `patterns` 和 `items` 中列出 `quan_qiu_ren`。按自摸计的抢杠及其他自摸没有全求人。关闭 `quan_qiu_ren_da_hu` 只取消该番种。全求人本身不放宽将牌限制。仅点炮张为二五八时检查出牌前全将豁免，按点炮算的抢杠同理。若独立分析缺少当时手牌，`missing` 中的 `quan_qiu_ren_exemption` 表示豁免未知。这个名称仅用于缺失提示和旧谱兼容，新局不接受该配置。抢杠和全求人同时触发时，`liability` 同一座位可有两条原因，实际按一人分摊。详见[规则配置](规则配置.md)。
+
+第 6 版起，清一色第四口仍同色，履行当次下雨义务的普通二五八点炮时，和牌结算项增加 `rain_exempt`，值为点炮座位。该座位不列入本次 `quan_qiu_ren` 承包，其他责任和计番不变。第三口供牌者、时限已过或加杠被抢均不适用。L3、L4 的 `RAIN_EXEMPTION` 表示对相应清一色单钓者的全求人承包可豁免，仍可能点炮。
 
 **一风积分**通过可选的 `wind` 对象传入。独立评估与实局决策都使用**当前决策时刻**的积分。参见[相同手牌的三组请求](../examples/l4-placement.jsonl)。
 
@@ -384,7 +386,7 @@ cargo run --quiet --locked --release -- study < examples/simulation.jsonl |
 | --- | --- |
 | `ruleset`、`viewer` | 必填。规则版本和视角，后者为 `public` 或座位。公开视角不能提交私有手牌 |
 | `rules?` | 输入允许只传覆盖项，省略则采用默认规则。分析和校验都从传入的局面读取规则 |
-| `replay_version?` | 旧谱恢复的局面标为 1 至 4，沿用对应版本规则。新局面可省略 |
+| `replay_version?` | 旧谱恢复的局面标为 1 至 5，沿用对应版本规则。新局面可省略 |
 | `tui_jin_missed?` | 仅本人可见。本副曾经漏推时为 `true`，补救后仍保留。若 `tui_jin_stop_hu` 生效，所有来源均返回 `TUI_JIN_STOP_HU` |
 | `tui_jin_pending?` | 仅本人可见。漏推责任仍未解除时为 `true`，此时 `tui_jin_missed` 也须为 `true` |
 | `xia_yu_missed?` | 仅本人可见。本人未履行下雨义务且仍待结算的清一色候选座位数组 |
@@ -563,9 +565,9 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 ### 8.1 牌谱
 
 - `replay.export` 传 `game_id,viewer`。普通视角返回 `{record}`，其中仅有 `replay_version,ruleset,rules,viewer,events`。允许全量导出时可用 `viewer:"full"`。只有完整记录可以还原或分支。
-- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。第 2 至 5 版 `initial` 保存 `rules,dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
+- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。第 2 至 6 版 `initial` 保存 `rules,dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
 - `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在指示牌已公开、庄家尚未行动的局面。原记录不变，加载失败不留下半副牌。
-- 第 5 版要求 `initial.rules` 含 19 项完整生效值，包含 `quan_qiu_ren_da_hu` 和 `qiang_gang_fan`。第 4、3、2 版分别按原 18、17、14 项校验，保留旧全求人豁免字段和计番口径。各版均严格校验字段，缺项、未知字段或非法值返回 `INCOMPATIBLE_REPLAY`。第 1 版完整记录须无 `initial.rules`，按旧版抢杠三笔计自摸的规则重放，第 1 至 3 版均每副轮庄，分支和完整导出保留原版。
+- 第 6 版在当次舍牌履行下雨义务时免除对该和牌者的全求人承包。第 1 至 5 版按原规则重放。第 5、6 版要求 `initial.rules` 含 19 项完整生效值，包含 `quan_qiu_ren_da_hu` 和 `qiang_gang_fan`。第 4、3、2 版分别按原 18、17、14 项校验，保留旧全求人豁免字段和计番口径。各版均严格校验字段，缺项、未知字段或非法值返回 `INCOMPATIBLE_REPLAY`。第 1 版完整记录须无 `initial.rules`，按旧版抢杠三笔计自摸的规则重放，第 1 至 3 版均每副轮庄，分支和完整导出保留原版。
 - 公开或座位记录可以交给 `validate.history`。将 `record.rules` 传给 `position.rules`。读到历史中的私有缺口时保留未知。向线上玩家输出研究结果时，必须从**当时**的视角重新求值。
 
 ### 8.2 用例

@@ -17,6 +17,7 @@ const explanations: Record<string, string> = {
   SPEND_LAI: '会打出癞子',
   MISS_RAIN: '漏下雨，有陪包风险',
   RAIN: '履行下雨义务',
+  RAIN_EXEMPTION: '若清一色单钓的这家和牌，本张免全求人承包',
   RETAIN_PI_RISK: '应推金却留皮，有承包风险',
   PUSH_PI: '履行推金义务',
   ROB_RISK: '有被抢杠的风险',

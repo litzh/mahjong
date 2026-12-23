@@ -413,8 +413,12 @@ impl<'a> Context<'a> {
                 if t.possible_win != Some(false)
                     && before.check_quan_qiu_ren_liability(other, origin, tile)
                 {
-                    let liability =
-                        !after
+                    let protected = !rob && score::protected_discard(before, seat, other, tile);
+                    if protected {
+                        c.term(Reason::RainExemption, 1, 0);
+                    }
+                    let liability = !protected
+                        && !after
                             .rules
                             .all_jiang(search.map, after.hand.as_deref().unwrap(), tile);
                     t.full_hand_liability = Some(liability);

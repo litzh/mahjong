@@ -180,6 +180,7 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
     t.duties.withheld ? (p.rules.tui_jin_repair ? '漏推 · 尚可补救' : '漏推 · 本副承包') : '',
     t.duties.push ? '推金 · 尽量杠出皮子' : '',
     ...t.duties.rain.map((i) => '下雨 · ' + '万筒条'[i]),
+    ...t.duties.rain_exempt.map((s) => '按要求下雨，对' + wind(s) + '家免全求人承包'),
     p.wall_left === 13 ? '本轮不能补牌' : '',
   ].filter(Boolean)
   const blockedTiles = typeof p.guo_shui === 'object' ? p.guo_shui : {}
@@ -221,7 +222,7 @@ function Actions({ t, selected, step, paused, reviewing, busy, result }: Props) 
             </small>
           )}
           {caution.length > 0 && p.phase === 'turn' && t.needs_input && !reviewing && (
-            <small>
+            <small className={t.duties.rain_exempt.length ? 'rain-duty' : undefined}>
               <TriangleAlert size={14} />
               {caution.join('　')}
             </small>

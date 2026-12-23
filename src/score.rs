@@ -134,6 +134,8 @@ pub(crate) struct Obligations {
     // 键为潜在清一色和牌者，值为未履行下雨义务的选手。
     pub missed: Seats<BTreeSet<Seat>>,
     pub rain_done: BTreeSet<(Seat, Seat)>,
+    // 本张刚好履行并结束的一次性下雨义务，仅本次舍牌响应窗口有效。
+    pub rain_met: BTreeSet<Seat>,
     // 留皮责任可以补救，本副曾经漏推的事实始终保留。
     pub tui_jin: BTreeSet<Seat>,
     pub missed_push: BTreeSet<Seat>,
@@ -155,6 +157,20 @@ pub(crate) fn rain(p: &Position, target: Seat) -> Option<(Seat, u8)> {
     let suit = m[0].tiles.first()?.suit();
     (suit < 3 && m.iter().all(|g| g.tiles.iter().all(|t| t.suit() == suit)))
         .then_some((m[2].from?, suit))
+}
+
+// 只从出牌者可见的明牌和本人时限记录判断，不借用其他玩家的履约历史。
+pub(crate) fn rain_duty(p: &Position, from: Seat, target: Seat) -> Option<u8> {
+    let (supplier, suit) = rain(p, target)?;
+    (supplier != from && !p.xia_yu_done.contains(&target)).then_some(suit)
+}
+
+// 四组同色明牌，普通同色舍牌被单钓时一定是清一色。加杠不是向牌河舍牌。
+pub(crate) fn protected_discard(p: &Position, from: Seat, target: Seat, tile: Tile) -> bool {
+    !p.rules.legacy_rain
+        && p.openings(target) == 4
+        && rain_duty(p, from, target) == Some(tile.suit())
+        && p.mapping().is_some_and(|m| !m.special(tile))
 }
 
 #[derive(Clone, Default)]
@@ -443,6 +459,7 @@ pub(crate) fn judge(
         full["settlement"] = Value::Null;
         if ok == Some(true) && missing.is_empty() {
             let mut liabilities = vec![];
+            let mut rain_exempt = None;
             let mut charge = |s: Seat, k: &str, why: &str| {
                 liabilities.push((s, json!({"seat":s,"kind":k,"reason":why})))
             };
@@ -451,7 +468,15 @@ pub(crate) fn judge(
                     charge(s, "cheng_bao", "qiang_gang")
                 }
                 if p.check_quan_qiu_ren_liability(w, src.kind, tile) {
-                    if let Some(ev) = evidence {
+                    // 逐轮下雨可直接从明牌判定。一次性时限须有本张仍在履约的证据。
+                    if discard
+                        && patterns.contains(&"qing_yi_se")
+                        && protected_discard(p, s, w, tile)
+                        && (!p.rules.xia_yu_duration.finished(RainAction::Met)
+                            || evidence.is_some_and(|ev| ev.obligations.rain_met.contains(&w)))
+                    {
+                        rain_exempt = Some(s);
+                    } else if let Some(ev) = evidence {
                         if !p.rules.all_jiang(p.mapping().unwrap(), &ev.hands[&s], tile) {
                             charge(s, "cheng_bao", "quan_qiu_ren")
                         }
@@ -484,7 +509,10 @@ pub(crate) fn judge(
                 }
             }
             if missing.is_empty() {
-                full["settlement"] = settle(p, w, &amounts, wind, gold, liabilities)
+                full["settlement"] = settle(p, w, &amounts, wind, gold, liabilities);
+                if let Some(s) = rain_exempt {
+                    full["settlement"]["rain_exempt"] = json!(s);
+                }
             }
         }
         if !missing.is_empty() {

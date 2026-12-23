@@ -50,6 +50,7 @@ export type Entry = {
     amount: Fraction
   }[]
   liability: { seat: Seat; kind: string; reason: string }[]
+  rain_exempt?: Seat
 }
 export type Outcome = {
   winner: Seat | null
@@ -124,7 +125,7 @@ export type Table = {
   events: GameEvent[]
   hands?: BySeat<string[]>
   outcome?: Outcome
-  duties: { push: boolean; rain: number[]; withheld: boolean }
+  duties: { push: boolean; rain: number[]; rain_exempt: Seat[]; withheld: boolean }
   winning_shape?: {
     tile: string
     size: string

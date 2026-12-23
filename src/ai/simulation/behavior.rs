@@ -129,6 +129,7 @@ impl<'a> Model<'a> {
                 && t.openings == 4
                 && p.rules.legacy_exemption.is_none()
                 && p.check_quan_qiu_ren_liability(t.seat, Origin::DianPao, tile)
+                && !crate::score::protected_discard(p, self.input.seat, t.seat, tile)
                 && !self
                     .map
                     .all_ordinary_jiang(p.hand.as_ref().unwrap().iter().copied())

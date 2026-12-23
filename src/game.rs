@@ -83,6 +83,8 @@ impl Game {
         initial["previous_jin_ding"] = p["previous_jin_ding"].clone();
         let version = if rules.legacy_exemption.is_some() {
             4
+        } else if rules.legacy_rain {
+            5
         } else {
             REPLAY_VERSION
         };
@@ -105,12 +107,15 @@ impl Game {
         }
         // 四家拿齐 53 张后，下一张立即亮出。庄家按正常行牌规则行动。
         let map = Mapping::new(wall[53]);
-        let rules = match version {
+        let mut rules = match version {
             1 => Rules::V1,
             2 => Rules::from_old_fields(&initial["rules"])?.legacy(),
             3 | 4 => Rules::from_old_fields(&initial["rules"])?,
             _ => parse(&initial["rules"])?,
         };
+        if version == 5 {
+            rules.legacy_rain = true;
+        }
         let board = Position {
             ruleset: RULESET.into(),
             replay_version: (version != REPLAY_VERSION).then_some(version),
@@ -478,6 +483,7 @@ impl Game {
     fn check_rain(&mut self, s: Seat, t: Tile) {
         use rules::{RainAction, RainDuration};
         let rules = self.board.rules;
+        self.obligations.rain_met.clear();
         for target in s.others() {
             if let Some((from, suit)) = score::rain(&self.board, target)
                 && s != from
@@ -485,6 +491,10 @@ impl Game {
             {
                 let action = rules.rain_action(self.map, suit, t, Some(&self.hands[&s]));
                 if rules.xia_yu_duration.finished(action) {
+                    // 先记下本张履约，再关闭时限。普通舍牌还要等其他玩家响应。
+                    if action == RainAction::Met && self.board.pending.is_some() {
+                        self.obligations.rain_met.insert(target);
+                    }
                     self.obligations.rain_done.insert((s, target));
                 }
                 if action == RainAction::Missed {
@@ -587,6 +597,7 @@ impl Game {
         self.guo_shui.clear();
         self.actor = None;
         self.board.pending = None;
+        self.obligations.rain_met.clear();
         self.drawn = None;
         self.emit(json!({"type":"ended","hands":self.hands,"outcome":result}));
         self.outcome = Some(result)
@@ -725,6 +736,7 @@ impl Game {
             }
         }
         self.board.pending = None;
+        self.obligations.rain_met.clear();
         if let Some((_, s, a)) = first {
             let (kind, mut tiles) = match a {
                 Chi { r#use: pair } => (Kind::Chi, pair.to_vec()),

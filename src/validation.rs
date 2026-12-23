@@ -24,8 +24,11 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
         }
         p.rules = legacy;
     }
+    if p.replay_version == Some(5) {
+        p.rules.legacy_rain = true;
+    }
     let compatible = match p.replay_version {
-        None | Some(4 | REPLAY_VERSION) => true,
+        None | Some(4..=REPLAY_VERSION) => true,
         Some(2 | 3) => !p.rules.dealer_continues,
         Some(1) => p.rules == Rules::V1,
         _ => false,

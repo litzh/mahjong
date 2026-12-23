@@ -297,10 +297,7 @@ impl<'a> Search<'a> {
         let hand = after.hand.as_deref();
         let rules = before.rules;
         for other in s.others() {
-            if let Some((from, suit)) = score::rain(before, other)
-                && from != s
-                && !before.xia_yu_done.contains(&other)
-            {
+            if let Some(suit) = score::rain_duty(before, s, other) {
                 match rules.rain_action(self.map, suit, tile, hand) {
                     RainAction::Missed => c.term(Reason::MissRain, 1, -200),
                     RainAction::Met => c.term(Reason::Rain, 1, 0),
@@ -482,6 +479,26 @@ pub(super) fn needs_wall(p: &Position, s: Seat, actions: &[Action]) -> Result<bo
     Ok(false)
 }
 
+// 同色第四口后，若存在能同时履行下雨和推金的普通舍牌，优先履约。
+// 仍可先杠补。义务冲突或记不清第三口来源时，沿用原有综合评分。
+pub(super) fn ranked(input: &Observation<'_>, rows: &[Candidate]) -> Vec<usize> {
+    let p = &input.position;
+    let prefer_rain = !p.rules.legacy_rain
+        && p.phase == Some(Phase::Turn)
+        && rows.iter().any(|c| {
+            c.reasons.contains(&Reason::Rain)
+                && !c.reasons.contains(&Reason::MissRain)
+                && !c.reasons.contains(&Reason::RetainPiRisk)
+                && matches!(c.action, Action::Discard{tile} if input.seat.others().into_iter()
+                    .any(|s| score::protected_discard(p, input.seat, s, tile)))
+        });
+    let mut rank: Vec<_> = (0..rows.len())
+        .filter(|&i| !prefer_rain || !rows[i].reasons.contains(&Reason::MissRain))
+        .collect();
+    rank.sort_by_key(|&i| std::cmp::Reverse(rows[i].score.expect("候选已评分") as i32));
+    rank
+}
+
 pub(super) fn evaluate(
     input: &Observation<'_>,
     candidates: &mut [Candidate],
@@ -537,10 +554,16 @@ pub(super) fn evaluate(
         *c = search.candidate(p, &c.action, &mut solver)?;
     }
     // T=1，取分差不超过 2 的前三名。按 exp(-分差) × 1000 预量化，跨平台一致。
-    let mut rank: Vec<_> = (0..candidates.len()).collect();
-    let score = |i: usize| candidates[i].score.unwrap() as i32;
-    rank.sort_by_key(|&i| std::cmp::Reverse(score(i)));
-    let best = score(rank[0]);
+    let rank = ranked(input, candidates);
+    let best = candidates[rank[0]].score.unwrap() as i32;
+    if rank.len() < candidates.len() {
+        for c in candidates
+            .iter_mut()
+            .filter(|c| c.reasons.contains(&Reason::MissRain))
+        {
+            c.reasons.push(Reason::BelowCutoff);
+        }
+    }
     for (i, index) in rank.into_iter().enumerate() {
         let c = &mut candidates[index];
         let gap = (best - c.score.unwrap() as i32) as usize;

@@ -30,6 +30,11 @@ fn reserve(pool: &mut Vec<Tile>, t: Tile) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn fixture(start: &Value) -> Game {
+    setup(parse(start).unwrap()).unwrap()
+}
+
 fn setup(x: Setup) -> Result<Game> {
     let dealer = x.dealer.unwrap_or(Seat::A);
     let actor = x.actor.unwrap_or(dealer);

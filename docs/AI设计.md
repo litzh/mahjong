@@ -1,8 +1,8 @@
 # 武汉麻将口口番 · AI 设计
 
-**设计稿 v0.18 · 已支持即时点炮风险与本副净分预测**　基于规则集 `wuhan-2025-v0.4` 和第 5 版牌谱。Rust、JSON Lines、Web 共用 L0 至 L4，可独立配置 [M0 至 M4 感知与记忆](#perception)。已支持[决策和评价](JSON-Lines-协议.md#ai)、按座位选策略、[向听数与进张](JSON-Lines-协议.md#shanten)和 [L2](#l2)、[L3](#l3)、[L4](#l4) 算牌建议。研究模式可运行[四家 AI 配对评测](../README.md#arena)和[未知牌采样、模拟与候选排序](JSON-Lines-协议.md#simulation)。已完成 [L3](#l3-results)、[L4 续局模型](#model-results)和[持牌推断](#inference-results)的保留集对照。
+**设计稿 v0.19 · 已支持下雨优先与按责任估计损失**　基于规则集 `wuhan-2025-v0.4` 和第 6 版牌谱。Rust、JSON Lines、Web 共用 L0 至 L4，可独立配置 [M0 至 M4 感知与记忆](#perception)。已支持[决策和评价](JSON-Lines-协议.md#ai)、按座位选策略、[向听数与进张](JSON-Lines-协议.md#shanten)和 [L2](#l2)、[L3](#l3)、[L4](#l4) 算牌建议。研究模式可运行[四家 AI 配对评测](../README.md#arena)和[未知牌采样、模拟与候选排序](JSON-Lines-协议.md#simulation)。已完成 [L3](#l3-results)、[L4 续局模型](#model-results)和[持牌推断](#inference-results)的保留集对照。
 
-第 5 版牌谱启用[全求人和抢杠新规则](规则配置.md)。L3 检查四组明开、点炮实际牌面及本人出牌前的全将豁免。加杠同时有两项承包风险时只扣一次。L4 续局的攻防模型也会考虑打出二五八的承包风险，终局按同一套规则结算。L4 第 6、7 版保留原有校准结果，第 8 版按新规则[重新训练并与第 7 版配对评测](#retraining)。下文早期评测保留当时的规则和数据，用新规则重跑时动作和收益可能变化。
+第 6 版牌谱增加[履行下雨义务时的全求人承包豁免](#rain)。点炮和本人实际赔付分开评估。第 5 版牌谱启用[全求人和抢杠新规则](规则配置.md)。L3 检查四组明开、点炮实际牌面及本人出牌前的全将豁免。加杠同时有两项承包风险时只扣一次。L4 续局的攻防模型也会考虑打出二五八的承包风险，终局按同一套规则结算。L4 第 6、7 版保留原有校准结果，第 8 版按新规则[重新训练并与第 7 版配对评测](#retraining)。下文早期评测保留当时的规则和数据，用新规则重跑时动作和收益可能变化。
 
 [整体架构](#architecture) · [能力分级](#levels) · [决策过程](#decision) · [接口](#api) · [复现](#replay) · [评测](#evaluation) · [决策稳定性](#stability-results) · [新规重训](#retraining) · [攻防评估](#defense) · [实施顺序](#plan) · [向听数算法](#shanten) · [留将与开口](#priorities) · [投皮与扣皮](#investment) · [测试用例](../cases/向听数用例.md)
 
@@ -963,6 +963,36 @@ cargo build --offline --locked --release --bin wuhan-mahjong
 mkdir -p .mahjong/arena
 ./target/release/wuhan-mahjong study < examples/arena-defense.jsonl > .mahjong/arena/defense.jsonl
 node examples/arena-report.mjs < .mahjong/arena/defense.jsonl > .mahjong/arena/defense.html
+```
+
+<a id="rain"></a>
+### 6.16 清一色单钓时优先下雨
+
+[第 6 版规则](规则配置.md#承包与下雨)沿用 19 项开关。第四口同色，按要求打出普通二五八让该家单钓和牌，仍算点炮，免本张全求人承包。AI 只看当前座位记得的第三口来源、明牌和本人的下雨时限。遗忘供牌人时不假定自己享有豁免。正式结算始终使用完整的行牌记录。
+
+- L1 沿用下雨优先级。L2、L3 和 L4 在有普通舍牌可同时履行下雨、推金义务时，将会漏下雨的打法排除在本次选择和模拟之外。仍可先杠补，也保留所有合法动作供查看。义务冲突时按原评分比较。
+- L3 和 L4 按和牌者分别判断。对可以豁免的对象保留点炮风险，并用 `RAIN_EXEMPTION` 说明免承包。其他家若也能和这张牌，照常估计其风险。加杠被抢不享受下雨豁免。
+- L4 模拟结算与实战一致。v9 估计该家和牌时，只在本座位没有未解除的陪包、漏推等责任时将对该家的预计赔付置零。点炮概率仍计入丧失后续进攻机会的估计。模拟从其他人的待响应舍牌开始时，逐轮下雨可按明牌确认，一次性时限已用与否缺少个人记录，不推定享有豁免。
+
+**专项配对。** [评测](../src/game/rule_tests.rs)取 R16 的条子场景。A 供第三口，B 四组同色明碰，C 必有一张能点炮的二、五或八条，另有 0 至 3 张条子，排除 C 先处理特殊牌的干扰。打乱其余暗牌和牌墙，固定随机种子 9151，使用第 192 至 1727 号随机流。每组仅改变 C 的第一步策略，分别按第 5、6 版牌谱评估 L4 v9，机器人种子 9150。两侧都按新规结算，之后四家统一用 L3 打完。这组牌特意放大下雨场景，不能代表自然出现频率。
+
+| 1,536 组相同局面 | 首步漏下雨 | 首步点炮 | 首步点炮实付合计 | C 平均每副净分 |
+| --- | ---: | ---: | ---: | ---: |
+| 原策略 | 16 | 613 | 0 | −55.01 |
+| 下雨优先 | 0 | 808 | 0 | −42.50 |
+
+273 组改变了第一步。每副配对净分差 +12.51，按配对差标准误计算的近似 95% 区间为 [+9.22, +15.81]。点炮更多，第三口供牌者承担了这些即时损失。应结合实付和整副净分解释点炮率。
+
+**重训和常规回归。** 按 6.15 的流程重新生成 3,072 副训练数据，1,488,574 条逐家样本、27,963 条即时命中、101,003 条后续收益样本。重新拟合的三组量化参数均与 v9 一致，保留原参数。独立的 4,096 副验证中，常规和偏后段各有 1,927 和 1,028 个可评估决策，v9 本副净分预测的均方根误差分别为 174.17 和 182.64。
+
+复跑[常规评测的前两组](../examples/arena-defense.jsonl)，分别为三家 L3 和 L1、L2、L3 混合桌。两组各用 256 和 128 个洗牌种子，每个种子轮换四个座位，两侧都用新规，比较 v9 与 v8。共 3,072 副，全部牌谱复验通过，无非法动作或模拟回退。与修复前同种子、同座位、同策略的历史结果逐副核对，目标座位净分全部相同。v9 对 v8 的平均分差分别为 +2.38 和 +2.66，均不能归因于本次规则修复。默认策略版本不变。
+
+```sh
+cargo test --offline --locked --release --lib compare_rain_decisions -- --ignored --nocapture
+cargo test --offline --locked --release --test protocol rain_replay
+cargo build --offline --locked --release --bin wuhan-mahjong
+head -n 2 examples/arena-defense.jsonl | ./target/release/wuhan-mahjong study > rain-results.jsonl
+node examples/arena-report.mjs < rain-results.jsonl > rain-report.html
 ```
 
 <a id="plan"></a>

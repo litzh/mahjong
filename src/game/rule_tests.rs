@@ -457,3 +457,318 @@ fn wind_scores_include_each_interim_payment_once_at_the_decision() {
         assert_eq!(at_decision.rotations, 14);
     }
 }
+
+#[test]
+fn rain_waives_only_the_current_discards_full_hand_charge() {
+    let base = scenario::fixture(&example("R16", 0)["start"]);
+    let tile = parse(&json!("8b")).unwrap();
+    let settle = |mut g: Game| {
+        g.act(D, Action::Discard { tile });
+        g.hu(A, true).unwrap().full["settlement"].take()
+    };
+    let reasons = |e: &Value| {
+        e["liability"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| (l["seat"].clone(), l["reason"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let qing = (json!("B"), json!("qing_yi_se"));
+    let full = (json!("D"), json!("quan_qiu_ren"));
+    let current = settle(base.clone());
+    assert_eq!(current["rain_exempt"], "D");
+    assert_eq!(base.discard_label(D, tile), Some((A, score::Points(0))));
+    for mode in [RainDuration::NextTurn, RainDuration::FirstChance] {
+        let mut g = base.clone();
+        g.board.rules.xia_yu_duration = mode;
+        assert_eq!(settle(g.clone()), current);
+        g.obligations.rain_done.insert((D, A));
+        let e = settle(g);
+        assert!(e.get("rain_exempt").is_none());
+        assert_eq!(reasons(&e), [full.clone(), qing.clone()]);
+        assert_eq!(e["delta"]["D"]["num"], -300);
+    }
+    let mut old = base.clone();
+    old.board.replay_version = Some(5);
+    old.board.rules = validation::read_position(&json!(old.position(Some(D))))
+        .unwrap()
+        .rules;
+    let e = settle(old);
+    assert_eq!(e["lines"], current["lines"]);
+    assert_eq!(reasons(&e), [full.clone(), qing.clone()]);
+    assert_eq!(e["delta"]["D"]["num"], -300);
+    let mut g = base.clone();
+    g.board.rules.quan_qiu_ren_da_hu = false;
+    let e = settle(g);
+    assert_eq!(e["rain_exempt"], "D");
+    assert_eq!(reasons(&e), std::slice::from_ref(&qing));
+    assert_eq!(e["lines"][0]["fan"], 11);
+
+    let mut g = base.clone();
+    g.board.melds.get_mut(&A).unwrap()[2].from = Some(D);
+    let e = settle(g);
+    assert_eq!(reasons(&e), [full, (json!("D"), json!("qing_yi_se"))]);
+    assert_eq!(e["delta"]["D"]["num"], -600);
+
+    let mut g = base;
+    g.obligations.missed.entry(A).or_default().insert(D);
+    assert_eq!(
+        reasons(&settle(g.clone())),
+        [qing.clone(), (json!("D"), json!("xia_yu"))]
+    );
+    g.board.rules.xia_yu_duration = RainDuration::EveryTurnRepair;
+    assert_eq!(settle(g.clone()), current);
+    g.board.rules.tui_jin_repair = false;
+    g.obligations.tui_jin.insert(D);
+    g.obligations.missed_push.insert(D);
+    let e = settle(g);
+    assert_eq!(reasons(&e), [qing, (json!("D"), json!("tui_jin"))]);
+    assert_eq!(e["delta"]["D"]["num"], -300);
+}
+
+#[test]
+fn rain_exemption_follows_the_actual_winner() {
+    let mut start = example("R16", 0)["start"].take();
+    // A 清一色，C 混色碰碰和，两家同钓八筒。D 只对 A 有下雨义务。
+    start["hands"]["C"] = json!(["8b"]);
+    start["melds"]["C"] = json!(
+        ["3w", "4w", "7w", "6t"]
+            .map(|t| json!({"type":"peng","tiles":[t,t,t],"from":"B","take":t}))
+    );
+    let mut g = scenario::fixture(&start);
+    let tile = parse(&json!("8b")).unwrap();
+    let e = g
+        .evaluate(
+            D,
+            ai::Profile::new(ai::Strategy::Intermediate),
+            "9150",
+            None,
+        )
+        .unwrap();
+    let c = e
+        .candidates
+        .iter()
+        .find(|c| c.action == Action::Discard { tile })
+        .unwrap();
+    assert!(c.reasons.contains(&ai::Reason::RainExemption));
+    assert!(c.reasons.contains(&ai::Reason::FullHandLiability));
+    g.act(D, Action::Discard { tile });
+    let analysis = g.hu(A, false).unwrap().full;
+    assert_eq!(analysis["missing"], json!(["xia_yu_history"]));
+    assert_eq!(
+        g.hu(A, true).unwrap().full["settlement"]["rain_exempt"],
+        "D"
+    );
+    let e = &g.hu(C, true).unwrap().full["settlement"];
+    assert!(e.get("rain_exempt").is_none());
+    assert_eq!(
+        e["liability"],
+        json!([{"seat":"D","kind":"cheng_bao","reason":"quan_qiu_ren"}])
+    );
+}
+
+#[test]
+fn rain_never_protects_an_added_kong() {
+    let mut start = example("R16", 0)["start"].take();
+    start["hands"]["A"] = json!(["5b"]);
+    start["hands"]["D"].as_array_mut().unwrap().truncate(11);
+    start["melds"]["D"] = json!([{"type":"peng","tiles":["8b","8b","8b"],"from":"B","take":"8b"}]);
+    for (mode, count) in [("dian_pao", 3), ("zi_mo", 2)] {
+        start["rules"] = json!({"qiang_gang_fan":mode});
+        let mut g = scenario::fixture(&start);
+        let kong = Action::JiaGang {
+            tile: parse(&json!("8b")).unwrap(),
+        };
+        assert!(g.legal(D).contains(&kong));
+        g.act(D, kong);
+        let e = &g.hu(A, true).unwrap().full["settlement"];
+        assert!(e.get("rain_exempt").is_none());
+        let reasons = e["liability"].as_array().unwrap();
+        assert_eq!(reasons.len(), count);
+        assert_eq!(reasons[0]["reason"], "qiang_gang");
+        assert_eq!(reasons.last().unwrap()["reason"], "qing_yi_se");
+        assert_eq!(reasons[1]["reason"] == "quan_qiu_ren", mode == "dian_pao");
+    }
+}
+
+#[test]
+fn rain_strategy_keeps_deal_in_probability_separate_from_payment() {
+    use ai::{Profile, Reason, Strategy};
+    let mut start = example("R16", 0)["start"].take();
+    start["hands"]["D"][1] = json!("6b");
+    let mut g = scenario::fixture(&start);
+    let action = Action::Discard {
+        tile: parse(&json!("8b")).unwrap(),
+    };
+    let profile = Profile {
+        version: 9,
+        ..Profile::new(Strategy::MonteCarlo)
+    };
+    for bot in [
+        Profile::new(Strategy::Heuristic),
+        Profile::new(Strategy::Intermediate),
+        profile,
+    ] {
+        let result = g.evaluate(D, bot, "9150", None).unwrap();
+        let c = result
+            .candidates
+            .iter()
+            .find(|c| c.action == action)
+            .unwrap();
+        if bot.strategy != Strategy::Heuristic {
+            assert!(c.reasons.contains(&Reason::RainExemption));
+            assert!(!c.reasons.contains(&Reason::FullHandLiability));
+        }
+        assert!(
+            result
+                .candidates
+                .iter()
+                .filter(|c| c.probability > 0.)
+                .all(|c| c.reasons.contains(&Reason::Rain))
+        );
+    }
+    // 只记得第四口，不能凭真实牌局里第三口的来源推断本人豁免。
+    let mut forgetful = Profile::new(Strategy::Intermediate);
+    forgetful.perception.meld_source_memory = Some(1);
+    let limited = g.evaluate(D, forgetful, "9150", None).unwrap();
+    let c = limited
+        .candidates
+        .iter()
+        .find(|c| c.action == action)
+        .unwrap();
+    assert!(!c.reasons.contains(&Reason::RainExemption));
+    assert!(c.reasons.contains(&Reason::FullHandLiability));
+
+    let forecast = |g: &Game| {
+        let result = g.evaluate(D, profile, "9150", None).unwrap();
+        let c = result
+            .candidates
+            .iter()
+            .find(|c| c.action == action)
+            .unwrap();
+        json!(c)["estimate"]["forecast"].take()
+    };
+    let f = forecast(&g);
+    assert!(f["deal_in"].as_f64().unwrap() > 0.);
+    assert_eq!(f["expected_loss"], 0.);
+    g.obligations.missed.entry(A).or_default().insert(D);
+    assert!(forecast(&g)["expected_loss"].as_f64().unwrap() > 0.);
+    g.board.rules.xia_yu_duration = RainDuration::EveryTurnRepair;
+    assert_eq!(forecast(&g)["expected_loss"], 0.);
+    g.board.rules.xia_yu_duration = RainDuration::NextTurn;
+    g.obligations.rain_done.insert((D, A));
+    let e = g
+        .evaluate(D, Profile::new(Strategy::Intermediate), "9150", None)
+        .unwrap();
+    let c = e.candidates.iter().find(|c| c.action == action).unwrap();
+    assert!(c.reasons.contains(&Reason::FullHandLiability));
+    assert!(!c.reasons.contains(&Reason::RainExemption));
+}
+
+// 同一手牌比较新旧策略的第一步。统一用新规结算，后续四家均由 L3 接手。
+#[test]
+#[ignore = "下雨专项配对评测，含 L4 模拟和完整续局"]
+fn compare_rain_decisions() {
+    use ai::{Profile, Strategy};
+    let mut start = example("R16", 3)["start"].take();
+    let profile = Profile {
+        version: 9,
+        ..Profile::new(Strategy::MonteCarlo)
+    };
+    let bot = "9150";
+    let mut changed = 0;
+    let mut missed = [0; 2];
+    let mut hits = [0; 2];
+    let mut net = [0; 2];
+    let mut cost = [0; 2];
+    let mut diffs = Vec::new();
+    const N: u64 = 1536;
+    // 与开发时检查的前 192 个随机流分开，二、五、八条和四种同色张数各占相同比例。
+    for i in 192..192 + N {
+        let wait = Tile(19 + 3 * (i % 3) as u8);
+        start["hands"]["B"] = json!([wait]);
+        start["hands"]["C"][0] = json!(wait);
+        let mut base = scenario::fixture(&start);
+        let mut pool = base.wall.drain(..).collect::<Vec<_>>();
+        for s in [A, C, D] {
+            pool.append(base.hands.get_mut(&s).unwrap());
+        }
+        take(&mut pool, wait);
+        let mut rng = tiles::stream_rng("9151", i).unwrap();
+        tiles::shuffle(&mut rng, &mut pool);
+        // 必有一张会点炮的二五八条，另有 0 至 3 张条。排除先打皮子或癞子干扰。
+        let hand = base.hands.get_mut(&C).unwrap();
+        hand.push(wait);
+        for j in 0..13 {
+            let k = pool
+                .iter()
+                .position(|&t| !base.map.special(t) && (t.suit() == wait.suit()) == (j < i % 4))
+                .unwrap();
+            hand.push(pool.remove(k));
+        }
+        hand.sort();
+        for s in [A, D] {
+            let mut h = pool.split_off(pool.len() - 13);
+            h.sort();
+            base.hands.insert(s, h);
+        }
+        base.wall = pool.into();
+        assert!(base.conserved());
+        let mut first = None;
+        let mut diff = 0;
+        for side in 0..2 {
+            let mut position = base.clone();
+            if side == 0 {
+                position.board.rules.legacy_rain = true;
+                position.board.replay_version = Some(5);
+            }
+            let action = position
+                .evaluate(C, profile, bot, None)
+                .unwrap()
+                .select(bot)
+                .unwrap()
+                .unwrap();
+            if first.as_ref().is_some_and(|a| *a != action) {
+                changed += 1;
+            }
+            let mut g = base.clone();
+            g.step_with(|_, _, _| Ok(action.clone())).unwrap();
+            first = Some(action);
+            missed[side] +=
+                usize::from(g.obligations.missed.get(&B).is_some_and(|m| m.contains(&C)));
+            while !g.ended() {
+                g.step_with(|game, s, _| {
+                    Ok(game
+                        .evaluate(s, Profile::new(Strategy::Intermediate), bot, None)?
+                        .select(bot)?
+                        .unwrap())
+                })
+                .unwrap();
+            }
+            let outcome = score::Outcome::read(&g.summary()["outcome"], C)
+                .unwrap()
+                .target;
+            if g.rev == 2 && stats::dealt_in(&outcome) {
+                hits[side] += 1;
+                cost[side] -= outcome.hu_delta.0;
+                assert_eq!(outcome.hu_delta.0, 0);
+            }
+            net[side] += outcome.net.0;
+            diff += if side == 0 {
+                -outcome.net.0
+            } else {
+                outcome.net.0
+            };
+        }
+        diffs.push(diff as f64 / 6.);
+    }
+    let n = N as f64;
+    let mean = diffs.iter().sum::<f64>() / n;
+    let half = 1.96 * (diffs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.) / n).sqrt();
+    eprintln!(
+        "pairs={N} changed={changed} missed={missed:?} hits={hits:?} cost={cost:?} mean_net={:?} delta={mean} +/-{half}",
+        net.map(|units| units as f64 / 6. / n)
+    );
+    assert_eq!(missed[1], 0);
+}

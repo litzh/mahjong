@@ -94,6 +94,7 @@ impl<'a> Table<'a> {
             3
         };
         let all_jiang = map.all_ordinary_jiang(p.hand.as_ref().unwrap().iter().copied());
+        let protected = open == 4 && score::protected_discard(p, me, s, t);
         [
             self.stage,
             (sets.len() as u8 - 1) * 2 + u8::from(chi),
@@ -107,7 +108,7 @@ impl<'a> Table<'a> {
             suit + 3 * u8::from(open >= 3),
             u8::from(p.dealer == Some(s)) + 2 * u8::from(score::closed_for_multiplier(p, me)),
             u8::from(map.lai.is_jiang() || map.lai.suit() == 3),
-            u8::from(open == 4 && t.is_jiang() && !all_jiang)
+            u8::from(open == 4 && t.is_jiang() && !all_jiang && !protected)
                 + 2 * u8::from(score::rain(p, s).is_some_and(|(a, j)| a == me && j == t.suit())),
             u8::from(sets.len() == 4) * 4
                 + u8::from(ways == 0) * 2
@@ -210,7 +211,17 @@ impl Table<'_> {
                 }
             }
             probability += p;
-            loss += p * score_row(&model::LOSS, x).max(0.) / 6.;
+            // 仍可能点炮。第三口供牌人承担清一色，只有本人另有责任时才估计实付。
+            let pos = &self.input.position;
+            let missed = pos.xia_yu_missed.contains(&s)
+                && pos.rules.xia_yu_duration != crate::rules::RainDuration::EveryTurnRepair;
+            if !score::protected_discard(pos, self.input.seat, s, tile)
+                || missed
+                || pos.tui_jin_pending
+                || c.reasons.contains(&Reason::RetainPiRisk)
+            {
+                loss += p * score_row(&model::LOSS, x).max(0.) / 6.;
+            }
         }
         // 逐家估计在极少见的特征组合上可能相加超过一，同步缩放损失。
         let scale = 0.95 / probability.max(0.95);

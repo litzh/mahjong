@@ -12,7 +12,6 @@ use crate::{
     stats, tiles,
 };
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -104,8 +103,10 @@ pub(in crate::ai) fn evaluate(
     if rows.len() < 2 || input.legal_actions.contains(&Action::Hu) {
         return Ok(None);
     }
-    let mut shortlist: Vec<_> = (0..rows.len()).collect();
-    shortlist.sort_by_key(|&i| Reverse(rows[i].score.expect("L3 已评分") as i32));
+    let mut shortlist = crate::ai::heuristic::ranked(input, rows);
+    if shortlist.len() < 2 {
+        return Ok(None);
+    }
     shortlist.truncate(budget.candidates);
     // 发生多种吃碰选择时，仍然保留“过”作为对照。
     if let Some(pass) = rows.iter().position(|c| c.action == Action::Pass)

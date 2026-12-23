@@ -261,7 +261,7 @@ impl Table {
     pub fn snapshot(&self, full: bool) -> Result<Value> {
         let s = self.session.config.human;
         let mut view = self.game.view(Some(s));
-        let position: Position = parse(&view["position"])?;
+        let position = self.game.position(Some(s));
         let actions: Vec<Action> = parse(&view["legal_actions"])?;
         let duty = ai::duties(&position, s);
         view["session"] = json!(self.session);
@@ -290,8 +290,19 @@ impl Table {
             });
         }
         view["needs_input"] = json!(Self::waits_for_player(&actions));
-        view["duties"] =
-            json!({"push":duty.push,"rain":duty.rain,"withheld":position.tui_jin_pending});
+        // 只提示当前可打的普通将牌，对其他和牌者没有豁免。
+        let rain_exempt: Vec<_> = s
+            .others()
+            .into_iter()
+            .filter(|&target| {
+                actions.iter().any(|a| {
+                    matches!(*a, Action::Discard { tile }
+                if tile.is_jiang() && score::protected_discard(&position, s, target, tile))
+                })
+            })
+            .collect();
+        view["duties"] = json!({"push":duty.push,"rain":duty.rain,
+            "rain_exempt":rain_exempt,"withheld":position.tui_jin_pending});
         view["peng_peng_all_wait"] = json!(
             !self.ended()
                 && position.openings(s) > 0

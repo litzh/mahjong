@@ -239,7 +239,8 @@ export function RuleButton({ t, rules, edit }: { t: Table; rules: Rules; edit: (
 type Props = { t: Table; rules: Rules; onChange?: (rules: Rules) => void; done?: () => void }
 export function RuleSettings({ t, rules, onChange, done }: Props) {
   const count = changes(t, rules)
-  const legacy = !onChange && (t.position.replay_version ?? 5) < 5
+  const version = onChange ? 6 : (t.position.replay_version ?? 6)
+  const legacy = version < 5
   const oldMode = (rules as Rules & { quan_qiu_ren_exemption?: string }).quan_qiu_ren_exemption
   return (
     <div className="rule-settings">
@@ -260,6 +261,9 @@ export function RuleSettings({ t, rules, onChange, done }: Props) {
             '检查全将，' + (oldMode?.endsWith('allow_pi') ? '认可' : '不认可') + '二五八皮子。'
           : '全求人仅在打出或按点炮计的加杠牌为二五八时检查承包。出牌或加杠前手里全是普通二五八可豁免全求人，抢杠承包仍有效。'}
       </p>
+      {version >= 6 && (
+        <p>清一色第四口仍同色，须下雨的人打出同色二五八让该家和牌，免全求人承包。第三口供牌人仍承包，抢杠和此前的漏打另算。</p>
+      )}
       <div className="rule-list">
         {groups.map(([title, fields]) => (
           <section key={title}>

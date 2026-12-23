@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -170,6 +170,38 @@ test('真人对战、恢复、结算、复盘与分支', { timeout: 90000 }, asy
     document.querySelector('.rack.self button:enabled,.controls button:enabled'),
   )
   await capture('next')
+  // 同一副真实发牌，西家先供第四口，再按要求打五条。第 5 版仍按两家分摊。
+  const rain = JSON.parse(await readFile('../examples/rain-replay.json', 'utf8'))
+  const loadRain = async (archive) => {
+    await click('牌谱')
+    await loc('input[type=file]').setInputFiles({
+      name: 'rain.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(archive)),
+    })
+    await waitStep(archive.record.steps.length)
+  }
+  await loadRain({ ...rain, record: { ...rain.record, replay_version: 5 } })
+  await button('导出').waitFor()
+  assert.match(await loc('.settlement').textContent(), /西家 · 全求人承包/)
+  assert.doesNotMatch(await loc('.settlement').textContent(), /免全求人承包/)
+  await page.getByRole('dialog').getByTitle('关闭').click()
+  await loadRain(rain)
+  await button('导出').waitFor()
+  const result = await loc('.settlement').textContent()
+  assert.match(result, /东家 · 清一色承包/)
+  assert.match(result, /西家本张按要求下雨，免全求人承包/)
+  assert.doesNotMatch(result, /西家 · 全求人承包/)
+  await capture('rain-result')
+  await page.getByRole('dialog').getByTitle('关闭').click()
+  await loadRain({ ...rain, record: { ...rain.record, steps: rain.record.steps.slice(0, -2) } })
+  await loc('.controls').getByText(/对南家免全求人承包/).waitFor()
+  const rainTip = loc('.rain-duty')
+  assert.ok((await rainTip.boundingBox()).height < 40)
+  await capture('rain-turn')
+  const screen = page.viewportSize()
+  await page.setViewportSize({ width: 1024, height: 720 })
+  assert.ok((await rainTip.boundingBox()).height < 40)
+  await capture('rain-compact')
+  await page.setViewportSize(screen)
   await newRound('101', '完全随机', '北')
   assert.equal(await loc('.seat.self b').textContent(), '北')
   assert.equal(await loc('.seat.right b').textContent(), '东')
@@ -240,6 +272,7 @@ test('真人对战、恢复、结算、复盘与分支', { timeout: 90000 }, asy
   await click('规则设置')
   const controls = loc('select[data-rule]')
   assert.equal(await controls.count(), 19)
+  assert.match(await loc('dialog').textContent(), /须下雨的人打出同色二五八让该家和牌，免全求人承包/)
   assert.equal(await page.getByLabel('全求人点炮', { exact: true }).inputValue(), 'true')
   assert.equal(await page.getByLabel('抢杠计番').inputValue(), 'dian_pao')
   assert.equal(await loc('[data-rule=quan_qiu_ren_exemption]').count(), 0)

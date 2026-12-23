@@ -175,7 +175,7 @@ fn built_in_cases() {
     assert_eq!((initial.len(), added.len()), (128, 102));
     assert!(added.keys().all(|id| !initial.contains_key(id)));
     initial.extend(added);
-    assert_eq!(initial.values().sum::<usize>(), 345);
+    assert_eq!(initial.values().sum::<usize>(), 348);
     let shanten = counts(include_str!("../cases/shanten.jsonl"));
     assert_eq!(shanten.len(), 96);
     assert_eq!(shanten.values().sum::<usize>(), 140);
@@ -1120,6 +1120,7 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
         json!({"qiang_gang_fan":"off"}),
         json!({"quan_qiu_ren_exemption":"remaining"}),
         json!({"quan_qiu_ren_da_hu":1}),
+        json!({"legacy_rain":true}),
         json!({"guo_shui":"yes"}),
         json!({"hai_di_zi_mo":1}),
     ] {
@@ -1155,7 +1156,7 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
         .unwrap();
     act(&mut g, 0, "A", discard.clone());
     let full = record(&mut g, "full");
-    assert_eq!(full["replay_version"], 5);
+    assert_eq!(full["replay_version"], 6);
     assert_eq!(full["initial"]["rules"], expected);
     assert_eq!(record(&mut g, "public")["rules"], expected);
     let mut loaded = Engine::study();
@@ -1195,6 +1196,17 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
             "INCOMPATIBLE_REPLAY"
         );
     }
+    let mut v5 = full.clone();
+    v5["replay_version"] = json!(5);
+    let mut previous = Engine::study();
+    call(
+        &mut previous,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":v5}),
+    );
+    assert_eq!(record(&mut previous, "full"), v5);
+    assert_eq!(view(&mut previous, "A")["position"]["replay_version"], 5);
     let mut v4 = full.clone();
     v4["replay_version"] = json!(4);
     v4["initial"]["rules"]
@@ -1303,4 +1315,51 @@ fn tile_specific_guo_shui_is_private_in_positions() {
         query(&mut g, "bad", "analysis.counts", json!({"position":p}))["error"]["code"],
         "INVALID_PARAMS"
     );
+}
+
+#[test]
+fn rain_replay_respects_the_third_supplier_and_the_discards_own_deadline() {
+    // A 供 B 吃第三口，C 随后供 B 碰第四口，再打五条。限一次时已用在第四口。
+    let demo: Value = serde_json::from_str(include_str!("../examples/rain-replay.json")).unwrap();
+    for (version, duration, exempt) in [
+        (6, "every_turn", true),
+        (6, "every_turn_repair", true),
+        (6, "next_turn", false),
+        (6, "first_chance", false),
+        (5, "every_turn", false),
+    ] {
+        let mut record = demo["record"].clone();
+        record["replay_version"] = json!(version);
+        record["initial"]["rules"]["xia_yu_duration"] = json!(duration);
+        let mut game = Engine::study();
+        let result = call(
+            &mut game,
+            "load",
+            "replay.load",
+            json!({"game_id":"g","record":record}),
+        );
+        let outcome = &result["outcome"];
+        assert_eq!(outcome["winner"], "B");
+        assert_eq!(outcome["source"], json!({"type":"dian_pao","from":"C"}));
+        let e = &outcome["entries"][0];
+        assert_eq!(e["rain_exempt"] == "C", exempt);
+        assert_eq!(e["delta"]["A"]["num"], if exempt { -800 } else { -400 });
+        assert_eq!(e["delta"]["B"]["num"], 800);
+        assert_eq!(e["delta"]["C"]["num"], if exempt { 0 } else { -400 });
+        assert_eq!(e["delta"]["D"]["num"], 0);
+        // 重新导出的牌谱含逐步事件，载回时须逐条相符。
+        let saved = call(
+            &mut game,
+            "save",
+            "replay.export",
+            json!({"game_id":"g","viewer":"full"}),
+        );
+        let loaded = call(
+            &mut Engine::study(),
+            "restore",
+            "replay.load",
+            json!({"game_id":"g","record":saved["record"]}),
+        );
+        assert_eq!(loaded["outcome"], *outcome);
+    }
 }

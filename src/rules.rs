@@ -103,6 +103,9 @@ pub struct Rules {
     // 只由旧版牌谱恢复。新局配置不能传入已撤销的豁免口径。
     #[serde(skip)]
     pub(crate) legacy_exemption: Option<LegacyExemption>,
+    // 第五版与第六版使用相同的公开选项。恢复旧局、分支及续副时保留旧判责。
+    #[serde(skip)]
+    pub(crate) legacy_rain: bool,
     pub xia_yu_tiles: RainTiles,
     pub xia_yu_duration: RainDuration,
     pub tui_jin_dealer: bool,
@@ -141,6 +144,7 @@ impl Rules {
         quan_qiu_ren_da_hu: false,
         qiang_gang_fan: QiangGangFan::DianPao,
         legacy_exemption: Some(LegacyExemption::Remaining),
+        legacy_rain: true,
         xia_yu_tiles: RainTiles::Ordinary,
         xia_yu_duration: RainDuration::EveryTurn,
         tui_jin_dealer: true,
@@ -162,6 +166,7 @@ impl Rules {
     const CURRENT: Self = Self {
         quan_qiu_ren_da_hu: true,
         legacy_exemption: None,
+        legacy_rain: false,
         lai_allow_over_four: false,
         ..Self::V1
     };
@@ -198,6 +203,7 @@ impl Rules {
         Ok(Self {
             quan_qiu_ren_da_hu: false,
             legacy_exemption: Some(mode),
+            legacy_rain: true,
             ..crate::parse(&fields)?
         })
     }
