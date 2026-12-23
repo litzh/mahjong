@@ -74,9 +74,49 @@ impl Progress {
 }
 
 #[derive(Default, Serialize)]
+pub(super) struct Reviews {
+    searches: usize,
+    early_stops: usize,
+    samples: usize,
+    sample_limit: usize,
+    proposals: usize,
+    blocked: usize,
+    risk_checks: usize,
+    defense_blocks: usize,
+    changes: usize,
+}
+
+impl Reviews {
+    pub fn empty(&self) -> bool {
+        self.searches == 0
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.searches += other.searches;
+        self.early_stops += other.early_stops;
+        self.samples += other.samples;
+        self.sample_limit += other.sample_limit;
+        self.proposals += other.proposals;
+        self.blocked += other.blocked;
+        self.risk_checks += other.risk_checks;
+        self.defense_blocks += other.defense_blocks;
+        self.changes += other.changes;
+    }
+}
+
+#[derive(Default, Serialize)]
 pub(super) struct Searches {
+    #[serde(skip_serializing_if = "Reviews::empty")]
+    pub stability: Reviews,
     pub simulations: usize,
     pub fallbacks: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub placement_evaluations: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub placement_changes: usize,
+}
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 impl Searches {
     fn empty(&self) -> bool {
@@ -105,9 +145,9 @@ pub(super) fn play(
     cfg: &Config,
     id: String,
     deal: &Deal,
-    target: Seat,
+    (target, profile): (Seat, Profile),
     arm: &'static str,
-    profile: Profile,
+    opening: Option<ai::WindContext>,
     times: &mut Timings,
 ) -> Result<(Round, Hand, Value)> {
     let players = cfg.players(target, profile);
@@ -130,7 +170,20 @@ pub(super) fn play(
         let step = game.step_with(|g, s, phase| {
             seat = Some(s);
             let start = (cfg.timing && s == target).then(Instant::now);
-            let evaluation = g.evaluate(s, players[&s], &deal.bot_seed)?;
+            let mut wind = opening.map(|ctx| g.wind_context(ctx)).transpose()?;
+            // 单独检验历史对决策的影响。只移除基线目标位的历史，保留积分与其余三家的观察。
+            if cfg.baseline_current_hand_only
+                && arm == "baseline"
+                && s == target
+                && let Some(ctx) = &mut wind
+            {
+                ctx.form = None;
+            }
+            let evaluation = if cfg.known_levels && arm == "candidate" && s == target {
+                super::reference_evaluation(g, s, profile, &deal.bot_seed, wind, cfg.opponents)?
+            } else {
+                g.evaluate(s, players[&s], &deal.bot_seed, wind)?
+            };
             let action = evaluation
                 .select(&deal.bot_seed)?
                 .ok_or_else(|| error("ILLEGAL_ACTION", "机器人没有选择动作"))?;
@@ -140,6 +193,28 @@ pub(super) fn play(
             if let Some(info) = &evaluation.search {
                 search.simulations += info.simulations + info.repeat_simulations.unwrap_or(0);
                 search.fallbacks += usize::from(info.fallback.is_some());
+                if s == target
+                    && let Some(review) = &info.stability
+                {
+                    let counts = &mut search.stability;
+                    counts.searches += 1;
+                    counts.samples += info.complete_samples;
+                    counts.sample_limit += review.limit;
+                    counts.early_stops += usize::from(review.confirmation_samples == 0);
+                    counts.changes += usize::from(action != info.baseline);
+                    for check in review.net.iter().chain(&review.placement) {
+                        counts.proposals += 1;
+                        counts.blocked += usize::from(!check.accepted());
+                        counts.risk_checks += usize::from(!check.strong_threats.is_empty());
+                        counts.defense_blocks += usize::from(check.outcome == "defense");
+                    }
+                }
+                if s == target
+                    && let Some(decision) = &info.wind
+                {
+                    search.placement_evaluations += 1;
+                    search.placement_changes += usize::from(decision.changed);
+                }
             }
             decisions += 1;
             target_decisions += usize::from(s == target);
@@ -176,7 +251,10 @@ pub(super) fn play(
     let result = Outcome::read(&outcome, target).map_err(
         |cause| json!({"code":cause["code"],"cause":cause,"rev":game.rev,"record":game.export()}),
     )?;
-    let hand = Hand::new(deal.dealer, &result);
+    let mut hand = Hand::new(deal.dealer, &result);
+    if opening.is_some() {
+        hand.reading = Some(ai::simulation::strength::completed(&game.position(None)));
+    }
     let round = Round {
         deal: (!cfg.match_mode.free()).then(|| deal.clone()),
         delta: (!cfg.match_mode.free()).then_some(result.delta),

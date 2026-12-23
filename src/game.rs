@@ -72,11 +72,21 @@ impl Game {
             .transpose()
             .map_err(|e| invalid(&format!("规则配置错误，{e}")))?
             .unwrap_or_default();
+        Self::create_with_rules(p, rules)
+    }
+
+    // 旧 Web 对局的下一副和连庄模拟继续采用旧版全求人规则。
+    pub(crate) fn create_with_rules(p: &Value, rules: Rules) -> Result<Self> {
         let mut initial = tiles::setup(&p["setup"])?;
-        initial["rules"] = json!(rules);
+        initial["rules"] = rules.saved();
         initial["dealer"] = p["dealer"].clone();
         initial["previous_jin_ding"] = p["previous_jin_ding"].clone();
-        Self::start(string(p, "game_id")?.to_owned(), initial, REPLAY_VERSION)
+        let version = if rules.legacy_exemption.is_some() {
+            4
+        } else {
+            REPLAY_VERSION
+        };
+        Self::start(string(p, "game_id")?.to_owned(), initial, version)
     }
     fn start(id: String, initial: Value, version: u8) -> Result<Self> {
         let dealer: Seat = parse(&initial["dealer"])?;
@@ -97,7 +107,8 @@ impl Game {
         let map = Mapping::new(wall[53]);
         let rules = match version {
             1 => Rules::V1,
-            2 => parse::<Rules>(&initial["rules"])?.legacy(),
+            2 => Rules::from_old_fields(&initial["rules"])?.legacy(),
+            3 | 4 => Rules::from_old_fields(&initial["rules"])?,
             _ => parse(&initial["rules"])?,
         };
         let board = Position {
@@ -275,13 +286,24 @@ impl Game {
         }
         p
     }
+    // 从本副开始时的积分推到当前步。模拟从当前局面启动，不会重结这些账。
+    pub fn wind_context(&self, mut opening: ai::WindContext) -> Result<ai::WindContext> {
+        for entry in &self.entries {
+            let delta: Seats<score::Points> = parse(&entry["delta"])?;
+            for seat in SEATS {
+                opening.balance[seat.index()] += delta[&seat].0;
+            }
+        }
+        Ok(opening)
+    }
     pub fn evaluate(
         &self,
         seat: Seat,
         profile: ai::Profile,
         bot_seed: &str,
+        wind: Option<ai::WindContext>,
     ) -> Result<ai::Evaluation> {
-        profile.evaluate_seeded(
+        profile.evaluate_with_wind(
             &ai::DecisionInput {
                 seat,
                 rev: self.rev,
@@ -289,6 +311,7 @@ impl Game {
                 legal_actions: &self.legal(seat),
             },
             bot_seed,
+            wind,
         )
     }
     pub fn view(&self, who: Option<Seat>) -> Value {
@@ -857,24 +880,22 @@ impl Game {
         if !initial.is_object() {
             return Err(bad());
         }
-        if r["replay_version"] == REPLAY_VERSION {
-            // 存档必须自包含，缺字段时不能默默使用本机默认值。
-            let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
-            if initial["rules"] != json!(rules) {
-                return Err(bad());
+        let version: u8 = parse(&r["replay_version"]).map_err(|_| bad())?;
+        // 存档必须自包含，按版本严格比对字段，不能用本机默认值补缺项。
+        match version {
+            1 if initial.get("rules").is_none() => (),
+            2..=REPLAY_VERSION => {
+                let rules: Rules = if version <= 4 {
+                    Rules::from_old_fields(&initial["rules"])
+                } else {
+                    parse(&initial["rules"])
+                }
+                .map_err(|_| bad())?;
+                if initial["rules"] != rules.replay_fields(version) {
+                    return Err(bad());
+                }
             }
-        } else if r["replay_version"] == 3 {
-            let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
-            if initial["rules"] != rules.v3_fields() {
-                return Err(bad());
-            }
-        } else if r["replay_version"] == 2 {
-            let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
-            if initial["rules"] != rules.v2_fields() {
-                return Err(bad());
-            }
-        } else if r["replay_version"] != 1 || initial.get("rules").is_some() {
-            return Err(bad());
+            _ => return Err(bad()),
         }
         let steps = r["steps"].as_array().ok_or_else(bad)?;
         let until = if p.get("until_rev").is_some() {
@@ -899,11 +920,7 @@ impl Game {
             }
             _ => return Err(bad()),
         }
-        let mut g = Self::start(
-            string(p, "game_id")?.into(),
-            initial,
-            parse(&r["replay_version"])?,
-        )?;
+        let mut g = Self::start(string(p, "game_id")?.into(), initial, version)?;
         for (i, step) in steps.iter().take(until).enumerate() {
             let mismatch = || json!({"code":"REPLAY_MISMATCH","message":"重放结果与记录不一致","details":{"rev":i+1}});
             let method = string(step, "method")?;

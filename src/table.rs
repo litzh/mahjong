@@ -133,11 +133,14 @@ impl Table {
     fn start(id: String, session: Session) -> Result<Self> {
         let cfg = &session.config;
         tiles::validate_seed(&cfg.bot_seed)?;
-        let game = Game::create(&json!({
-            "game_id":id,"ruleset":RULESET,"rules":cfg.rules,"dealer":cfg.dealer,
-            "previous_jin_ding":session.previous,
-            "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":cfg.seed}
-        }))?;
+        let game = Game::create_with_rules(
+            &json!({
+                "game_id":id,"dealer":cfg.dealer,
+                "previous_jin_ding":session.previous,
+                "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":cfg.seed}
+            }),
+            cfg.rules,
+        )?;
         Ok(Self { game, session })
     }
     pub fn id(&self) -> &str {
@@ -150,8 +153,10 @@ impl Table {
         self.game.ended()
     }
     pub fn archive(&self) -> Value {
+        let mut session = json!(self.session);
+        session["config"]["rules"] = self.game.rules().saved();
         json!({"format":FORMAT,"bot_version":ai::VERSION,"engine":env!("CARGO_PKG_VERSION"),
-            "session":self.session,"record":self.game.export()})
+            "session":session,"record":self.game.export()})
     }
     pub fn restore(id: String, archive: &Value, until: Option<u64>) -> Result<Self> {
         let legacy = archive["format"] == LEGACY_FORMAT;
@@ -159,6 +164,10 @@ impl Table {
             return Err(invalid("需要兼容的武汉麻将 Web 牌谱"));
         }
         let mut data = archive["session"].clone();
+        // 旧豁免字段只允许在与对应旧牌谱一致时读入，不能由新对局设置注入。
+        let stored = data["config"]
+            .as_object_mut()
+            .and_then(|cfg| cfg.remove("rules"));
         if legacy {
             let settings: Settings = parse(&data["config"])?;
             if data.get("players").is_some() {
@@ -198,14 +207,13 @@ impl Table {
         }
         let game = Game::load(&args)?;
         // 早期存档未写入此字段，或只存了当时的 14 项。完整牌谱是恢复规则的依据。
-        if data["config"].get("rules").is_none()
-            || (game.replay_version() <= 2 && data["config"]["rules"] == game.rules().v2_fields())
+        if let Some(fields) = stored
+            && fields != game.rules().saved()
+            && fields != game.rules().replay_fields(game.replay_version())
         {
-            session.config.rules = game.rules();
-        }
-        if session.config.rules != game.rules() {
             return Err(invalid("牌谱与对局规则不匹配"));
         }
+        session.config.rules = game.rules();
         session.progress()?;
         Ok(Self { game, session })
     }
@@ -218,12 +226,15 @@ impl Table {
         }
         let mut next = self.session.clone();
         let out = &self.game.summary()["outcome"];
-        let hand = Hand::new(
+        let mut hand = Hand::new(
             next.config.dealer,
             &score::Outcome::read(out, next.config.human)?,
         );
         let deal = next.deal().next(next.config.rules, &hand)?;
         if next.config.match_mode == MatchMode::OneWind {
+            hand.reading = Some(ai::simulation::strength::completed(
+                &self.game.position(None),
+            ));
             let mut progress = next.progress()?;
             progress.record(next.config.rules, &hand)?;
             if progress.finished() {
@@ -254,6 +265,7 @@ impl Table {
         let actions: Vec<Action> = parse(&view["legal_actions"])?;
         let duty = ai::duties(&position, s);
         view["session"] = json!(self.session);
+        view["session"]["config"]["rules"] = self.game.rules().saved();
         view["default_rules"] = json!(Rules::default());
         view["perception_presets"] = json!(ai::perception::Perception::PRESETS);
         view["events"] = json!(self.game.visible_events(Some(s), -1));
@@ -269,17 +281,7 @@ impl Table {
                 );
                 progress.record(self.session.config.rules, &hand)?;
             } else {
-                for event in view["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|e| e["type"] == "settled")
-                {
-                    let delta: Seats<score::Points> = parse(&event["entry"]["delta"])?;
-                    for seat in SEATS {
-                        progress.balance[seat.index()] += delta[&seat].0;
-                    }
-                }
+                progress.balance = self.game.wind_context(progress.context())?.balance;
             }
             view["competition"] = json!({
                 "circle":slot/4+1,"dealer_turn":slot%4+1,"repeats":repeats,
@@ -316,16 +318,32 @@ impl Table {
         }
         Ok(view)
     }
+    fn wind_context(&self) -> Result<Option<ai::WindContext>> {
+        if self.session.config.match_mode.free() {
+            return Ok(None);
+        }
+        self.game
+            .wind_context(self.session.progress()?.context())
+            .map(Some)
+    }
     // 只在用户切换到 L4 时运行。复盘时即使允许亮手，也重新投影真人视角。
     pub fn advice_l4(&self) -> Result<Value> {
+        self.advice_l4_with_version(None)
+    }
+    pub fn advice_l4_with_version(&self, version: Option<u32>) -> Result<Value> {
+        let mut profile = ai::Profile::new(Policy::MonteCarlo);
+        if let Some(v) = version {
+            profile.version = v;
+        }
         let human = self.session.config.human;
         if self.ended() || !Self::waits_for_player(&self.game.legal(human)) {
             return Ok(Value::Null);
         }
         Ok(json!(self.game.evaluate(
             human,
-            ai::Profile::new(Policy::MonteCarlo),
-            &self.session.config.bot_seed
+            profile,
+            &self.session.config.bot_seed,
+            self.wind_context()?,
         )?))
     }
     pub fn analysis(&self) -> Result<Value> {
@@ -386,11 +404,12 @@ impl Table {
                 },
             ));
         }
+        let wind = self.wind_context()?;
         self.game
             .step_with(|g, seat, _| match self.session.players[&seat] {
                 Player::Human {} => Ok(input.clone().unwrap_or(Action::Pass)),
                 Player::Ai(profile) => g
-                    .evaluate(seat, profile, &self.session.config.bot_seed)?
+                    .evaluate(seat, profile, &self.session.config.bot_seed, wind)?
                     .select(&self.session.config.bot_seed)?
                     .ok_or_else(|| invalid("该座位无行动权")),
             })?;

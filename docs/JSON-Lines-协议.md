@@ -30,13 +30,14 @@
 | `analysis.counts`、`analysis.waits`、`analysis.discards`、`analysis.hu`、`analysis.shanten` | 算牌、分来源听牌、舍牌比较、判和解释、向听数与进张 | 两种模式，只读请求内的数据 |
 | `replay.export` | 导出指定视角的记录 | 完整记录只允许运行在研究模式或已终局的可信上层取得 |
 | `replay.load`、`case.list`、`case.run` | 还原、分支和回归测试 | 仅研究模式 |
+| [`arena.decide`](#arena) | 复算已知对手等级的离线候选 | 仅研究模式，只读 |
 | [`arena.run`](#arena) | 四家 AI 单副或一风配对评测 | 仅研究模式，无需开局，保持当前对局不变 |
 
 ```jsonl
 {"v":1,"id":"i1","method":"engine.info","params":{}}
-{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":4}}
+{"v":1,"id":"i1","result":{"mode":"study","protocol":1,"rulesets":["wuhan-2025-v0.4"],"shuffle":["chacha20-fy-v1"],"replay_version":5}}
 {"v":1,"id":"r1","method":"rules.defaults","params":{}}
-{"id":"r1","result":{"rules":{"closed_by_openings_only":false,"dealer_continues":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"quan_qiu_ren_exemption":"remaining","stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"ruleset":"wuhan-2025-v0.4"},"v":1}
+{"id":"r1","result":{"rules":{"closed_by_openings_only":false,"dealer_continues":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"qiang_gang_fan":"dian_pao","quan_qiu_ren_da_hu":true,"stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"ruleset":"wuhan-2025-v0.4"},"v":1}
 ```
 
 ### 1.2 并发与重试
@@ -106,7 +107,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 `game.create` 必填 `game_id`、`ruleset`、`dealer`、`setup`。可选 `previous_jin_ding` 为上一副金顶和牌者的座位，首副或上副无金顶和牌者时为 `null`，创建时默认 `null`。累计分由上层维护。
 
-可选 `params.rules` 用具名字段覆盖本副默认值。`rules.defaults` 返回全部 18 项及规则集标识。完整取值见[规则配置](规则配置.md)。配置在创建时确定，后续动作不能修改。`game.view` 会在所有视角的 `position.rules` 中返回完整配置。
+可选 `params.rules` 用具名字段覆盖本副默认值。`rules.defaults` 返回全部 19 项及规则集标识。完整取值见[规则配置](规则配置.md)。配置在创建时确定，后续动作不能修改。`game.view` 会在所有视角的 `position.rules` 中返回完整配置。
 
 | `setup.kind` | 附加字段 | 语义 |
 | --- | --- | --- |
@@ -164,11 +165,20 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 | 方法 | 必填字段 | 可选字段 | 返回 |
 | --- | --- | --- | --- |
-| `ai.decide` | `game_id,expect_rev,seat,profile,bot_seed` | `explain`，默认 false | `rev,seat,action`，开启解释时附 `evaluation` |
-| `ai.evaluate` 对局 | 同上 | 无 | 全部合法动作的评价，`scope:"all"` |
-| `ai.evaluate` 独立 | `position,actions,profile,bot_seed` | `rev` 默认 0、本人可见的 `events` | 仅比较给定动作，`scope:"subset"`，不抽取动作 |
+| `ai.decide` | `game_id,expect_rev,seat,profile,bot_seed` | `explain` 默认 false，`wind` | `rev,seat,action`，开启解释时附 `evaluation` |
+| `ai.evaluate` 对局 | 同上 | `wind` | 全部合法动作的评价，`scope:"all"` |
+| `ai.evaluate` 独立 | `position,actions,profile,bot_seed` | `rev` 默认 0、本人可见的 `events`、`wind` | 仅比较给定动作，`scope:"subset"`，不抽取动作 |
 
-`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`。`style` 仅支持 `balanced`。L0 至 L3 的 `version` 为 1，L4 支持 1、2 和 3。省略时使用该等级的最新版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
+`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`。`style` 仅支持 `balanced`。L0 至 L3 的 `version` 为 1，L4 支持 1 至 7。省略版本时使用第 4 版，第 5 至 7 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
+
+全求人计番与承包分别处理。四组明开、单钓点炮和时默认在 `patterns` 和 `items` 中列出 `quan_qiu_ren`。按自摸计的抢杠及其他自摸没有全求人。关闭 `quan_qiu_ren_da_hu` 只取消该番种。全求人本身不放宽将牌限制。仅点炮张为二五八时检查出牌前全将豁免，按点炮算的抢杠同理。若独立分析缺少当时手牌，`missing` 中的 `quan_qiu_ren_exemption` 表示豁免未知。这个名称仅用于缺失提示和旧谱兼容，新局不接受该配置。抢杠和全求人同时触发时，`liability` 同一座位可有两条原因，实际按一人分摊。详见[规则配置](规则配置.md)。
+
+**一风积分**通过可选的 `wind` 对象传入。独立评估与实局决策都使用**当前决策时刻**的积分。参见[相同手牌的三组请求](../examples/l4-placement.jsonl)。
+
+- `rotations` 是已交庄次数，整数 0 至 15。连庄不增加，末庄填 15。
+- `scores` 是 A、B、C、D 四家的累计净分，包含本副已结算的七皮与十杠。每项为 `{num,den}`，分母为 1、2、3 或 6，四家之和为零。每家绝对值最多 10¹² 个六分之一分。格式或范围错误返回 `INVALID_PARAMS`。
+- 第 6、7 版可选 `wind.form`。其 `hands` 为已记录的副数，取 1 至 1000000。另一个必填字段 `logits` 为 A、B、C、D 顺序的四个整数对，每对分别记录相对 L3 的 L1、L2 对数几率，按 16 倍缩放，取 −96 至 96。只能依据本风此前已结束各副的公开行为生成，具体算法见[行为摘要](AI设计.md#strength-results)。整风评测与 Web 自动维护。独立复算可直接使用 `first_difference.wind`，省略摘要时只参考本副。前 5 版和无法记住完整牌河前缀的配置忽略摘要。
+- `wind` 只供这一次决策使用，不写入牌局。独立牌谱没有整风历史，复算时应提供同一版本的公开积分。第 4 至 7 版缺少 `wind` 时只按各自的模拟净分决策。前 3 版忽略合法的积分输入。该字段不改变合法动作、暗手采样和实际结算。
 
 **感知设置**通过 `profile.perception` 传入。`{"level":2,"perception":{"level":1}}` 表示 L2 策略、M1 感知。内层 `level` 支持整数 0 至 4，见[感知预设](AI设计.md#perception)。也可以省略内层 `level`，按下表自定义，未提供的维度采用 M4。预设与自定义字段不能混用。
 
@@ -218,7 +228,7 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 | 字段 | 默认 | 范围 | 含义 |
 | --- | ---: | --- | --- |
 | `candidates` | 3 | 2 至 5 | 按 L3 分数入围的动作数上限。多选响应始终保留「过」作为对照 |
-| `samples` | 8 | 2 至 64 | 配对样本组数，每组用相同的假设起点试完各动作 |
+| `samples` | 8 | 2 至 64 | 配对样本组数，第 7 版为组数上限。每组用相同的假设起点试完各动作 |
 | `max_steps` | 256 | 1 至 256 | 每个分支的步数上限，含指定的第一步 |
 
 有和必和，只有一个动作时直接选择。这些情况和没有行动权时省略 `search`。其他情况下，评价在 L3 字段之外增加以下信息。
@@ -227,16 +237,36 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 | --- | --- |
 | `search.baseline,leader,compared_to` | L3 首选、模拟平均净分最高的动作和它的比较对象。优先与 L3 首选比较，第一名就是 L3 首选时与第二名比较 |
 | `search.candidates,simulations,complete_samples` | 实际入围动作数、本副试跑分支总数、本副全部分支都到达终局的组数 |
-| `search.repeat_simulations?` | 开启连庄的 L4 第 3 版完成本副模拟后，额外试跑的副数。同一组内连庄且金顶状态一致的候选共用结果 |
-| `search.mean_delta,ci95,evidence` | 第一名减去比较对象的平均净分差、配对 95% 区间和证据。只有区间下界大于零（`positive_interval`）才允许改选。否则为 `insufficient`，沿用 L3 首选 |
-| `search.inference` | 第 3 版建好采样器后返回按座位分组的持牌推断线索。省略本人和没有线索的对手，空对象表示均匀分配 |
+| `search.repeat_simulations?` | 开启连庄的 L4 第 3 至 7 版完成本副模拟后，额外试跑的副数。同一组内连庄且金顶状态一致的候选共用结果 |
+| `search.mean_delta,ci95,evidence` | 第一名减去比较对象的平均净分差、配对 95% 区间和证据。净分决策在区间下界大于零（`positive_interval`）时才允许改选，否则保留 L3 首选。名次决策另见 `search.wind` |
+| `search.opponents?` | 第 5 版普通决策建好采样器后返回三名对手的打法权重。每家含 `opening_discards`（可用的牌河前缀张数，0 至 3）和三个整数权重 `basic,shape,adaptive`。各自除以三项之和得到抽取概率。没有可用前缀时三项均为 1 |
+| `search.opponents?` 第 6、7 版 | `opening_discards` 为使用的牌河前缀张数（0 至 7）。`basic,shape,adaptive` 为实际分配给基础、牌形和攻防的模拟组数，第 6 版合计为 `budget.samples`，第 7 版合计为实际执行组数，提前结束时也按实列出 |
+| `search.opponents[座位].evidence` | 第 6、7 版提供 `chi,peng,kong`（吃、碰含加杠、点杠次数）、`links`（可能拆搭的连续牌对数）、`previous_hands`（使用的历史副数）以及 `likelihood`（L1、L2、L3 相对权重，除以三项之和得到概率）。不包含真实等级或其他座位暗牌 |
+| `search.inference` | 第 3 至 7 版建好采样器后返回按座位分组的持牌推断线索。省略本人和没有线索的对手，空对象表示均匀分配 |
+| `search.stability?` | 第 7 版成功完成搜索后提供。含组数上限 `limit`、首批组数 `pilot_samples`、后批组数 `confirmation_samples`（为 0 表示提前结束），以及净分复核 `net`、名次复核 `placement` |
 | `search.fallback` | 正常为 `null`。可做 L3 评价但缺少采样依据为 `incomplete_position`，有分支截断为 `step_limit`。回退时沿用 L3，选中项标记 `SIMULATION_FALLBACK`，不返回模拟排名。执行错误单独报错 |
 | `candidates[].estimate` | 仅完成模拟的入围项提供，并标记 `MONTE_CARLO`。字段同[收益排名](#estimate)中的一项，含排名、平均净分、区间与攻防统计。原 `score,terms,facts` 保留 L3 解释。最终建议以 `probability:1` 为准 |
 | `candidates[].estimate.repeat?` | 有连庄样本时，`rate` 为庄家和牌率，`mean_current` 为本副平均净分，`mean_extra` 为连庄多打一副带来的平均净分，未连庄样本贡献零。两项均值之和为 `mean_net` |
 
-当 `rules.dealer_continues:true` 时，L4 第 3 版将[连庄收益](AI设计.md#wind)计入净分排名、区间和改选判断。攻防统计仍只反映本副。额外一副也受 `max_steps` 限制，一次决策总计最多 32768 步，超限整次退回 L3。独立的 `ai.simulate` 仍只试完本副。
+**第 7 版的改选复核**见[请求示例](../examples/l4-stability.jsonl)。首批使用上限的一半并向下取整。只有首批至少两组、没有待结算的连庄，且 L3 首选在净分与适用的名次目标上均未落后时才提前保留 L3。其余情况补足上限，步数耗尽时仍整次回退。
 
-模拟依据过滤后的观察分配未知牌。传 `{"level":4}` 默认第 3 版，按[各家可见打法](AI设计.md#inference)调整持牌分布。第 1、2 版保持均匀分配。第 2、3 版后续四家用[牌形攻防模型](AI设计.md#adaptive)，第 1 版使用 L1 续局。本人继承当前记忆，其他三家用 M4。评价只输出统计结果，不附采样种子、假设手牌或逐局明细。参见[改选与回退示例](../examples/l4.jsonl)及[采样假设和局限](AI设计.md#l4)。
+- `net` 和 `placement` 只在该目标的配对区间下界为正、拟改选到另一个非 L3 动作时提供对象，其他情况为 `null`。净分与 L3 首选比较，名次与实际净分建议比较。名次决策可回到 L3。
+- `pilot_delta,confirmation_delta` 为两批的平均净分差（分）或平均名次提升（名），正数有利于提议。若公开行为估计对手为 L3 的权重占比至少一半，且提议提高对该家的 L3 风险分，`strong_threats` 列出该座位。
+- `outcome` 取 `pilot_disagrees`（首批首选不同或无优势）、`not_confirmed`（后批均值未占优）、`single_gain`（后批至少两组，去掉最大收益后不再占优）、`defense`（强手风险增高，压力测试未过）或 `confirmed`（通过）。具体规则和区间的局限见[分批复核](AI设计.md#stability-results)。`search.evidence` 仍只描述净分差区间。
+
+**名次评价。** L4 第 4 至 7 版收到 `wind` 且完成配对模拟时，额外返回下列字段。有和必和、单一动作、步数耗尽等情况不追加名次评价。
+
+| 字段 | 含义 |
+| --- | --- |
+| `search.wind.rotations,scores,remaining,rank` | 决策时已交庄次数、四家积分、剩余庄次（含本庄）及本人当前名次 |
+| `search.wind.net_choice,leader,compared_to` | 按净分和置信区间得到的建议、预计名次最好的动作、用于配对比较的动作。先与净分建议比较，两者相同时改与名次次优者比较 |
+| `search.wind.mean_rank_gain,ci95,changed` | 比较对象的预计名次减去名次首选的预计名次，及其配对 95% 区间。当两种建议不同、区间下界大于零且通过适用的复核条件时，`changed` 为真并改选名次首选 |
+| `candidates[].estimate.wind.projected_rank` | 预计最终平均名次，越小越好。已终场按实际名次，未终场按分差和剩余庄次[近似估计](AI设计.md#placement) |
+| `candidates[].estimate.wind.first_rate,finish_rate` | 模拟停止时排第一的样本比例（含并列），以及已打完一风的样本比例。尚未终场时，前者仅表示此刻居首的比例 |
+
+当 `rules.dealer_continues:true` 时，L4 第 3 至 7 版将[连庄收益](AI设计.md#wind)计入净分排名、区间和改选判断。攻防统计仍只反映本副。额外一副也受 `max_steps` 限制，一次决策总计最多 32768 步，超限整次退回 L3。独立的 `ai.simulate` 仍只试完本副。
+
+模拟依据过滤后的观察分配未知牌。传 `{"level":4}` 默认第 4 版，与第 3 版同样按[各家可见打法](AI设计.md#inference)调整持牌分布。第 1、2 版保持均匀分配。第 2 至 4 版后续四家用[牌形攻防模型](AI设计.md#adaptive)，第 1 版使用 L1 续局。第 5 版沿用第 4 版的持牌推断和名次决策，本人使用牌形攻防。三名对手分别按[估计的比例](AI设计.md#opponent-results)抽取打法。第 6、7 版按[公开行为和校准过的动作分布](AI设计.md#strength-results)先确定组数，再按座位分别洗牌。同组的全部候选和连庄追加模拟复用各家的选择。本人继承当前记忆，其他三家用 M4。评价只输出统计结果，不附采样种子、假设手牌或逐局明细。参见[改选与回退示例](../examples/l4.jsonl)及[采样假设和局限](AI设计.md#l4)。
 
 每家的 `known_discards` 统计记得归属的弃牌，包括已知供牌和当前待认领的舍牌。抢杠牌不算舍牌。`open_melds` 为明面子数。`read_weight` 为依据本局牌河估计的牌形推断权重，取整数 0 至 6。0 只保留皮癞偏好，6 表示对普通牌采用完整权重。该值不能直接换算为 AI 等级或准确率。`qing_suit` 为 `w`、`b`、`t` 或 `null`，`peng_peng`、`jiang_yi_se`、`feng_yi_se` 是布尔值。这些字段描述副露支持的可能方向，可以同时成立。
 
@@ -258,10 +288,10 @@ cargo run --locked --release -- study < examples/simulation.jsonl
 | `sample_offset` | 首个样本编号，默认 0。最后一个编号不得超过 4294967295 |
 | `actions` | 可选，有序、非空且无重复的合法动作数组，省略则试跑全部合法动作 |
 | `max_steps` | 每个分支推进 1 至 256 步，默认 1。一次 `game.act` 或一次三家共同的 `game.resolve` 计为一步，含首步、自动摸牌及结算 |
-| `profile`、`opponents` | 本人后续策略和按下家、对家、上家排列的三个策略，格式同 3.3 节，默认全为 L1。支持 L0 至 L3 或 `{"model":"adaptive"}`，每家均可单独设置 `perception`，禁止嵌套 L4 搜索 |
+| `profile`、`opponents` | 本人后续策略和按下家、对家、上家排列的三个策略，格式同 3.3 节，默认全为 L1。支持 L0 至 L3、`{"model":"shape"}` 或 `{"model":"adaptive"}`，每家均可单独设置 `perception`，禁止嵌套 L4 搜索 |
 | `summary_only` | 可选布尔值，默认 `false`。设为 `true` 时省略 `trials`，估计结果和失败信息保持不变 |
 
-模拟专用的 `{"model":"adaptive"}` 使用与 L4 第 2、3 版相同的轻量打法，除 `model` 外仅接受 `perception`。例如 `opponents` 传 `[{"model":"adaptive","perception":{"level":2}},{"level":1},{"level":3}]`，下家按 M2 记忆用牌形攻防模型，对家用 L1，上家用 L3。省略 `profile` 时本人后续仍用 L1。直接调用 `ai.decide` 和 `arena.run` 请选择正式策略等级。[示例](../examples/simulation.jsonl)中 `sim` 和 `adaptive` 在同一批假设起点上比较两种续局打法。
+`{"model":"shape"}` 使用基础规则优先级和成组价值，不额外追清一色或计算打出危险度。模拟专用的 `{"model":"adaptive"}` 使用与 L4 第 2 至 4 版相同的轻量打法，除 `model` 外仅接受 `perception`。例如 `opponents` 传 `[{"model":"adaptive","perception":{"level":2}},{"level":1},{"level":3}]`，下家按 M2 记忆用牌形攻防模型，对家用 L1，上家用 L3。省略 `profile` 时本人后续仍用 L1。直接调用 `ai.decide` 和 `arena.run` 请选择正式策略等级。[示例](../examples/simulation.jsonl)中 `sim` 和 `adaptive` 在同一批假设起点上比较两种续局打法。
 
 每次请求的候选数 × 样本数 × 步数上限为 32768。分批时保持局面、策略、种子和步数一致，递增 `sample_offset`。采样和模拟玩家选择各用独立随机流，按绝对样本编号分流。调换候选顺序只会调换对应的分支顺序。
 
@@ -348,7 +378,7 @@ cargo run --quiet --locked --release -- study < examples/simulation.jsonl |
 | --- | --- |
 | `ruleset`、`viewer` | 必填。规则版本和视角，后者为 `public` 或座位。公开视角不能提交私有手牌 |
 | `rules?` | 输入允许只传覆盖项，省略则采用默认规则。分析和校验都从传入的局面读取规则 |
-| `replay_version?` | 旧谱恢复的局面标为 1、2 或 3，沿用对应版本规则。新局面可省略 |
+| `replay_version?` | 旧谱恢复的局面标为 1 至 4，沿用对应版本规则。新局面可省略 |
 | `tui_jin_missed?` | 仅本人可见。本副曾经漏推时为 `true`，补救后仍保留。若 `tui_jin_stop_hu` 生效，所有来源均返回 `TUI_JIN_STOP_HU` |
 | `tui_jin_pending?` | 仅本人可见。漏推责任仍未解除时为 `true`，此时 `tui_jin_missed` 也须为 `true` |
 | `xia_yu_missed?` | 仅本人可见。本人未履行下雨义务且仍待结算的清一色候选座位数组 |
@@ -376,12 +406,12 @@ cargo run --quiet --locked --release -- study < examples/simulation.jsonl |
 
 ```jsonl
 {"v":1,"id":"g5","method":"game.view","params":{"game_id":"table-1","viewer":"public"}}
-{"v":1,"id":"g5","result":{"game_id":"table-1","rev":2,"position":{"ruleset":"wuhan-2025-v0.4","rules":{"closed_by_openings_only":false,"dealer_continues":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"quan_qiu_ren_exemption":"remaining","stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"viewer":"public","dealer":"A","previous_jin_ding":null,"phase":"turn","actor":"C","indicator":"4b","pi":["3b","4b","5z"],"lai":"5b","wall_left":82,"hand_sizes":{"A":13,"B":13,"C":11,"D":13},"melds":{"A":[],"B":[],"C":[{"type":"peng","tiles":["4t","4t","4t"],"from":"A","take":"4t"}],"D":[]},"singles":{"A":[],"B":[],"C":[],"D":[]},"rivers":{"A":[],"B":[],"C":[],"D":[]},"opened":{"A":false,"B":false,"C":true,"D":false},"open_meld_count":{"A":0,"B":0,"C":1,"D":0}}}}
+{"v":1,"id":"g5","result":{"game_id":"table-1","rev":2,"position":{"ruleset":"wuhan-2025-v0.4","rules":{"closed_by_openings_only":false,"dealer_continues":false,"gang_shang_hua_zi_mo":true,"guo_shui":"all","hai_di_zi_mo":true,"interim_multiplier":"none","lai_allow_over_four":false,"peng_peng_all_wait":"shape","pi_fan":1,"qi_pi_red":true,"qiang_gang_fan":"dian_pao","quan_qiu_ren_da_hu":true,"stack_multipliers":true,"tui_jin_dealer":true,"tui_jin_liability":"any_retained","tui_jin_repair":true,"tui_jin_stop_hu":false,"xia_yu_duration":"every_turn","xia_yu_tiles":"ordinary"},"viewer":"public","dealer":"A","previous_jin_ding":null,"phase":"turn","actor":"C","indicator":"4b","pi":["3b","4b","5z"],"lai":"5b","wall_left":82,"hand_sizes":{"A":13,"B":13,"C":11,"D":13},"melds":{"A":[],"B":[],"C":[{"type":"peng","tiles":["4t","4t","4t"],"from":"A","take":"4t"}],"D":[]},"singles":{"A":[],"B":[],"C":[],"D":[]},"rivers":{"A":[],"B":[],"C":[],"D":[]},"opened":{"A":false,"B":false,"C":true,"D":false},"open_meld_count":{"A":0,"B":0,"C":1,"D":0}}}}
 ```
 
 可以用 `50` 张手牌、`3` 张碰牌、`1` 张指示牌和 `82` 张墙牌核对总数。A 打的 `4t` 已经在 C 的碰牌组中，A 的舍牌区为空。
 
-若 C 随后摸到第四张 `4t` 并申请加杠，`rob` 阶段保留原碰，第四张放在 `pending`。加杠成功后，原位置的 `peng` 更新为 `jia_gang`，保留 `from:"A"` 和 `take:"4t"`。该组从 1 番增至 2 番，`opened.C` 和 `open_meld_count.C` 均不变。若被抢杠，原碰仍计 1 番（W10）。来源保留 `{"type":"qiang_gang","from":"C"}`，从 C 的下家起截和，由 C 承包。按大和计 `qiang_gang` 番种。仅 C 的 `items` 计 `dian_pao` 1 番，三笔均无 `zi_mo`。须三笔分别达到 6 番后才结算承包（W18）。抢杠豁免过水和见字和。
+若 C 随后摸到第四张 `4t` 并申请加杠，`rob` 阶段保留原碰，第四张放在 `pending`。加杠成功后，原位置的 `peng` 更新为 `jia_gang`，保留 `from:"A"` 和 `take:"4t"`。该组从 1 番增至 2 番，`opened.C` 和 `open_meld_count.C` 均不变。若被抢杠，原碰仍计 1 番（W10）。来源保留 `{"type":"qiang_gang","from":"C"}`，从 C 的下家起截和，由 C 承包。按大和计 `qiang_gang` 番种。`qiang_gang_fan` 默认 `dian_pao`，仅 C 的 `items` 计 `dian_pao` 1 番。设为 `zi_mo` 时三笔均加 `zi_mo` 1 番，不计全求人，来源和抢杠承包不变。须三笔分别达到 6 番后才结算承包（W18）。抢杠豁免过水和见字和。
 
 ## 6. 公开信息校验与算牌
 
@@ -527,9 +557,9 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 ### 8.1 牌谱
 
 - `replay.export` 传 `game_id,viewer`。普通视角返回 `{record}`，其中仅有 `replay_version,ruleset,rules,viewer,events`。允许全量导出时可用 `viewer:"full"`。只有完整记录可以还原或分支。
-- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。第 2 至 4 版 `initial` 保存 `rules,dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
+- 完整 `record` 含 `replay_version,ruleset,viewer,initial,steps`。第 2 至 5 版 `initial` 保存 `rules,dealer,previous_jin_ding,dice,wall` 以及来源 `kind`，随机和种子开局另存 `seed,shuffle`。`steps` 依次保存 `{rev,method,params}`，可附同版本的 `events` 用于核对。`params` 保存最终动作或三家响应与超时名单，包含过牌和落选意向，移除原 `game_id,expect_rev`。对局和普通复盘的 `window_closed` 只返回 `chosen`，不附三家选择或过水状态。查询、错误请求不入谱。
 - `replay.load` 传新 `game_id,record`，可选 `until_rev`，默认到末尾。引擎加载 `initial`，按版本重做至指定版本（含），有对照事件时逐条验证。成功返回与创建相同的状态摘要，可从这里继续行牌。传 0 时停在指示牌已公开、庄家尚未行动的局面。原记录不变，加载失败不留下半副牌。
-- 第 4 版要求 `initial.rules` 含 18 项完整生效值。第 3 版按原 17 项、第 2 版按原 14 项校验。三版均严格校验字段，缺项、未知字段或非法值返回 `INCOMPATIBLE_REPLAY`。第 1 版完整记录须无 `initial.rules`，按旧版抢杠三笔计自摸的规则重放，第 1 至 3 版均每副轮庄，分支和完整导出保留原版。
+- 第 5 版要求 `initial.rules` 含 19 项完整生效值，包含 `quan_qiu_ren_da_hu` 和 `qiang_gang_fan`。第 4、3、2 版分别按原 18、17、14 项校验，保留旧全求人豁免字段和计番口径。各版均严格校验字段，缺项、未知字段或非法值返回 `INCOMPATIBLE_REPLAY`。第 1 版完整记录须无 `initial.rules`，按旧版抢杠三笔计自摸的规则重放，第 1 至 3 版均每副轮庄，分支和完整导出保留原版。
 - 公开或座位记录可以交给 `validate.history`。将 `record.rules` 传给 `position.rules`。读到历史中的私有缺口时保留未知。向线上玩家输出研究结果时，必须从**当时**的视角重新求值。
 
 ### 8.2 用例
@@ -554,6 +584,8 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 | --- | --- |
 | `ruleset`、`rules?` | 规则集固定为 `wuhan-2025-v0.4`。规则选项同开局，省略的项目按默认值展开，整批共用 |
 | `candidate`、`baseline` | 两个 [`profile`](#ai) 对象。每对只替换目标座位，可比较不同 L 等级、同一策略的不同感知设置，或完全相同的配置 |
+| `baseline_current_hand_only?` | 默认 false。设为 true 须使用一风赛和两个相同的 L4 第 6 版预设。只对基线目标位省略此前各副的行为摘要，仍提供完整积分与庄次。允许动作分歧 |
+| `known_levels?` | 默认 false。设为 true 仅限 L4 第 5 版候选，把三个对手的等级映射为模拟打法。基线按原策略运行。此时即使两侧 profile 相同也允许出现决策分歧 |
 | `opponents` | 恰好三个 `profile` 对象，依次坐在目标座位的下家、对家、上家。目标为 C 时依次坐 D、A、B |
 | `wall_seeds`、`bot_seed` | 牌墙种子为非空、不重复的数组，机器人种子为单个值。均使用无前导零的 256 位无符号十进制字符串，允许 `"0"`。首副共用同一机器人种子，按 `rev` 和座位分流 |
 | `match_mode?` | 默认 `"free"`，双方各打一副。`"one_wind"` 各打一风，按 16 次交庄结束。两种模式都使用 `rules.dealer_continues` 决定是否连庄 |
@@ -561,20 +593,25 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 | `records?` | 默认 `"representative"`，保留目标净分差绝对值最大的一对完整牌谱，同值取输入顺序靠前的种子和座位。`"all"` 保存所有完整组的牌谱，适合小批量。`"none"` 仅省略成功组的牌谱，仍逐副回放校验 |
 | `workers?`、`timing?` | 并行种子数为正整数，默认 1，实际并行度受本机限制。按输入顺序归并。计时默认 `false`，开启后增加 `timing`，耗时不参与决策 |
 
+**已知等级离线对照**
+
+`known_levels:true` 只向候选传递三个策略档位。L0、L1 各用原策略，L2 用 `shape`，L3、L4 用 `adaptive`，不会递归启动 L4。真实对手的记忆配置、暗牌和牌墙均不提供给搜索。此时省略 `search.opponents`，其他采样与预算不变。参见[配对请求](../examples/arena-opponents.jsonl)。
+
 **复现与定位**
 
 - `config` 可原样用作下一次的 `params`，其中包含完整规则、策略和感知配置，省略感知即 M4。`versions` 给出引擎、策略、洗牌、牌谱和评测版本。`experiment_id` 依据版本与规范化配置生成，忽略请求编号、计时、并行度与留谱选项。复跑请同时保存版本和配置。
 - `seeds[]` 按输入顺序列出完整组的 `wall_seed,dealer,mean_delta,pairs`。每个配对含 `target,candidate,baseline,delta,first_difference`。两侧分别给出副编号 `id`、终局 `rev`、总决策数和目标座位决策数、和牌者、来源、金顶、净分 `net`、和牌项 `hu_delta`、责任和进度。单副分数及累计分为 `{num,den}`，均值与区间用小数。
-- `records[副编号]` 可直接用作 `replay.load` 的 `record`。`first_difference` 为两套策略首次选出不同动作时的 `{rev,seat,candidate,baseline}`，涵盖响应窗口中未胜出的意向，无分歧时为 `null`。这里的 `rev` 是**决策前**版本。用它作 `until_rev` 载入任一侧牌谱，再用同一个 `expect_rev`、座位和机器人种子分别调用两次 `ai.decide`。可用[离线报告](../README.md#arena)生成请求。
+- 第 7 版的目标座位成功完成搜索时，单副 `search.stability` 和对应一侧的 `summary.candidate.stability` 或 `summary.baseline.stability` 会给出搜索次数 `searches`、提前结束次数 `early_stops`、实际与上限组数合计 `samples,sample_limit`（不含续副）、改选提议与未通过次数 `proposals,blocked`、风险上升与防守否决次数 `risk_checks,defense_blocks` 及最终偏离 L3 的次数 `changes`。净分与名次各计一次提议，最终动作每步只计一次。回退另计。
+- `records[副编号]` 可直接用作 `replay.load` 的 `record`。`first_difference` 为两套策略首次选出不同动作时的 `{rev,seat,candidate,baseline}`，涵盖响应窗口中未胜出的意向，无分歧时为 `null`。这里的 `rev` 是**决策前**版本。用它作 `until_rev` 载入任一侧牌谱，再用同一个 `expect_rev`、座位和机器人种子分别调用两次 `ai.decide`。若 `known_levels:true`，候选侧改用 `arena.decide`，参数在 `ai.decide` 基础上增加必填的 `opponents`，直接传回 `config.opponents`。该方法仅供研究模式复算 L4 第 5 版。普通决策和策略配置不接受等级注入。[跨副对照](../examples/arena-history.jsonl)中，候选使用 `first_difference.wind`，基线使用 `first_difference.baseline_wind`。两者积分和庄次相同。可用[离线报告](../README.md#arena)生成请求。
 
 **一风赛的返回值**
 
 [一风样例](../examples/arena-wind.jsonl)中每个起始种子有四个配对，共八场。按实际副序派生后续牌墙和机器人种子。两侧分别沿用自己的庄家和上副和牌金顶，可能打完不同副数。累计积分从零开始，允许负分。
 
 - 每侧返回 `net,rank,standings,rounds`。前两项为目标座位整风净分与名次。`standings` 按净分降序列出四家的 `seat,rank,net`，同分并列。`rounds[]` 沿用单副明细，另含四家净分 `delta` 和开局参数 `deal`，后者含 `seed,bot_seed,dealer,previous_jin_ding`。
-- `first_difference` 有值时增加从 1 开始的 `hand` 与该副的 `bot_seed`。复算时取这一副的牌谱和机器人种子。`representative` 按整风分差选配对，仅保留首次分歧所在的一副，完全相同时保留首副。
-- `summary.matches` 为两侧总场次，`games` 为实际总副数，`pairs` 为整风配对数。`paired.score_unit` 为 `one_wind`，配对净分差与区间均按整风计算。
-- 两侧原有每副统计照常返回。另有 `wind`，含场次 `matches`、每风平均净分 `mean_net`、按名次计数的四项数组 `ranks`、平均名次 `mean_rank`、含并列的第一名比例 `first_rate`、独占第一次数 `sole_first`、该侧全桌连庄次数 `repeats` 以及目标座位的连金和反金次数 `lian_jin,fan_jin`。
+- `first_difference` 有值时增加从 1 开始的 `hand` 、该副的 `bot_seed` 以及决策前的 `wind`。复算时取这一副的牌谱、机器人种子和公开积分。`representative` 按整风分差选配对，仅保留首次分歧所在的一副，完全相同时保留首副。
+- `summary.matches` 为两侧总场次，`games` 为实际总副数，`pairs` 为整风配对数。`paired.score_unit` 为 `one_wind`，配对净分差与区间均按整风计算。完整组另报 `paired.mean_rank_gain,rank_ci95,rank_evidence`，对每一对的基线名次减候选名次，按初始牌墙种子整组抽样。正值表示候选名次更靠前。
+- 两侧原有每副统计照常返回。另有 `wind`，含场次 `matches`、每风平均净分 `mean_net`、按名次计数的四项数组 `ranks`、平均名次 `mean_rank`、含并列的第一名比例 `first_rate`、独占第一次数 `sole_first`、该侧全桌连庄次数 `repeats` 以及目标座位的连金和反金次数 `lian_jin,fan_jin`。`placement_evaluations,placement_changes` 统计目标座位完成名次评估和据此改选的次数，逐副非零值也写入 `rounds[].search`。
 
 **统计与异常**
 

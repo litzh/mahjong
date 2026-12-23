@@ -94,7 +94,11 @@ pub(crate) fn bootstrap(
 }
 
 /// 每轮已按六分之一分累加，取分位后才除以观测数，避免先舍入再做差。
-pub(crate) fn ci95(mut sums: Vec<i64>, n: usize) -> Option<[f64; 2]> {
+pub(crate) fn ci95(sums: Vec<i64>, n: usize) -> Option<[f64; 2]> {
+    scaled_ci95(sums, n, 6.)
+}
+
+pub(crate) fn scaled_ci95(mut sums: Vec<i64>, n: usize, scale: f64) -> Option<[f64; 2]> {
     if sums.is_empty() {
         return None;
     }
@@ -102,7 +106,8 @@ pub(crate) fn ci95(mut sums: Vec<i64>, n: usize) -> Option<[f64; 2]> {
     sums.sort_unstable();
     let lo = sums[RESAMPLES * 25 / 1000 - 1];
     let hi = sums[RESAMPLES * 975 / 1000 - 1];
-    Some([mean(lo, n)?, mean(hi, n)?])
+    let divisor = scale * n as f64;
+    Some([lo as f64 / divisor, hi as f64 / divisor])
 }
 
 pub(crate) fn evidence(interval: Option<[f64; 2]>) -> &'static str {

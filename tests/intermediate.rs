@@ -228,3 +228,43 @@ fn near_big_hand_is_considered_but_does_not_override_an_immediate_win() {
     assert_eq!(rows[1]["win"]["can_hu"], true);
     assert!(has(&rows[0], "SKIP_FOR_WIN"));
 }
+
+#[test]
+fn four_open_melds_distinguish_a_jiang_discard_from_a_robbed_kong() {
+    let mut p = example(1);
+    p["position"]["melds"]["B"] = json!([
+        {"type":"peng","tiles":["1w","1w","1w"],"take":"1w","from":"D"},
+        {"type":"peng","tiles":["9w","9w","9w"],"take":"9w","from":"C"},
+        {"type":"peng","tiles":["1z","1z","1z"],"take":"1z","from":"D"},
+        {"type":"peng","tiles":["7b","7b","7b"],"take":"7b","from":"C"}
+    ]);
+    p["actions"] = json!([{"type":"discard","tile":"6w"},{"type":"discard","tile":"5w"}]);
+    let rows = evaluate(&p);
+    assert_eq!(
+        rows[0]["facts"]["tactics"]["threats"]["B"]["possible_win"],
+        true
+    );
+    assert!(!has(&rows[0], "FULL_HAND_LIABILITY"));
+    assert!(has(&rows[1], "FULL_HAND_LIABILITY"));
+    let mut concealed = p.clone();
+    concealed["position"]["melds"]["B"][3] = json!({"type":"an_gang"});
+    assert!(!has(&evaluate(&concealed)[1], "FULL_HAND_LIABILITY"));
+
+    p["position"]["hand"] = json!([
+        "4w", "6w", "8t", "4t", "6t", "8w", "1b", "6b", "9b", "2z", "5w"
+    ]);
+    p["position"]["melds"]["A"] =
+        json!([{"type":"peng","tiles":["5w","5w","5w"],"take":"5w","from":"C"}]);
+    p["actions"] = json!([{"type":"jia_gang","tile":"5w"}]);
+    let rob = evaluate(&p);
+    assert!(has(&rob[0], "ROB_RISK"));
+    assert!(has(&rob[0], "FULL_HAND_LIABILITY"));
+    p["position"]["rules"] = json!({"qiang_gang_fan":"zi_mo"});
+    let draw = evaluate(&p);
+    assert!(has(&draw[0], "ROB_RISK"));
+    assert!(!has(&draw[0], "FULL_HAND_LIABILITY"));
+    assert_eq!(
+        draw[0]["facts"]["tactics"]["threats"]["B"]["risk_points"],
+        rob[0]["facts"]["tactics"]["threats"]["B"]["risk_points"]
+    );
+}

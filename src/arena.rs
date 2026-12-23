@@ -34,6 +34,10 @@ struct Config {
     #[serde(default, deserialize_with = "Rules::read_object")]
     rules: Rules,
     candidate: Profile,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    known_levels: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    baseline_current_hand_only: bool,
     baseline: Profile,
     opponents: [Profile; 3],
     wall_seeds: Vec<String>,
@@ -62,6 +66,28 @@ fn one() -> usize {
     1
 }
 
+// 仅离线对照使用。按目标座位的下家、对家、上家传入算法档位，不传记忆配置或真实暗牌。
+pub(crate) fn reference_evaluation(
+    g: &game::Game,
+    seat: Seat,
+    profile: Profile,
+    bot_seed: &str,
+    wind: Option<ai::WindContext>,
+    opponents: [Profile; 3],
+) -> Result<ai::Evaluation> {
+    profile.evaluate_inner(
+        &ai::DecisionInput {
+            seat,
+            rev: g.rev,
+            position: &g.position(Some(seat)),
+            legal_actions: &g.legal(seat),
+        },
+        bot_seed,
+        wind,
+        Some(opponents.map(|p| p.strategy)),
+    )
+}
+
 impl Config {
     fn read(p: &Value) -> Result<Self> {
         if !p["candidate"].is_object()
@@ -75,6 +101,19 @@ impl Config {
             ));
         }
         let cfg: Self = parse(p)?;
+        if cfg.known_levels
+            && (cfg.candidate.strategy != ai::Strategy::MonteCarlo || cfg.candidate.version != 5)
+        {
+            return Err(invalid("known_levels 仅支持 L4 v5 候选策略"));
+        }
+        if cfg.baseline_current_hand_only
+            && (cfg.match_mode.free()
+                || cfg.baseline != cfg.candidate
+                || cfg.baseline.version != 6
+                || cfg.baseline.strategy != ai::Strategy::MonteCarlo)
+        {
+            return Err(invalid("跨副历史对照须使用一风赛及两个相同的 L4 v6 策略"));
+        }
         if cfg.ruleset != RULESET || cfg.rotation != rotation() || cfg.dealer_schedule != schedule()
         {
             return Err(invalid("需要当前规则集、all_seats 轮换与 round_robin 轮庄"));

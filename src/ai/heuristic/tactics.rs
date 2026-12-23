@@ -47,6 +47,10 @@ struct Threat {
 }
 
 impl Plan {
+    pub(in crate::ai) fn risk(&self, seat: Seat) -> i32 {
+        self.threats.get(&seat).map_or(0, |t| t.risk_points)
+    }
+
     pub(super) fn new(routes: Routes) -> Self {
         Self {
             routes,
@@ -388,16 +392,27 @@ impl<'a> Context<'a> {
                     if t.feed_third {
                         c.term(Reason::FeedSuit, 1, -weight * 5);
                     }
-                    if before.groups(other).len() == 4 {
-                        let liability = !after.rules.all_jiang(
-                            search.map,
-                            after.hand.as_deref().unwrap(),
-                            tile,
+                }
+                let origin = if rob {
+                    Origin::QiangGang
+                } else {
+                    Origin::DianPao
+                };
+                if t.possible_win != Some(false)
+                    && before.check_quan_qiu_ren_liability(other, origin, tile)
+                {
+                    let liability =
+                        !after
+                            .rules
+                            .all_jiang(search.map, after.hand.as_deref().unwrap(), tile);
+                    t.full_hand_liability = Some(liability);
+                    if liability {
+                        // 被抢杠本来就由本人承包。两条原因只承担一份，不重复扣分。
+                        c.term(
+                            Reason::FullHandLiability,
+                            1,
+                            if rob { 0 } else { -weight * 7 },
                         );
-                        t.full_hand_liability = Some(liability);
-                        if liability {
-                            c.term(Reason::FullHandLiability, 1, -weight * 7);
-                        }
                     }
                 }
             }

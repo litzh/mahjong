@@ -1,7 +1,11 @@
 //! 同一个样本的各候选共享起点和选牌随机流。排序只取所有候选共同完成的样本。
 mod behavior;
 mod estimate;
+pub(in crate::ai) mod opponents;
+mod placement;
 pub(crate) mod policy;
+mod stability;
+pub(crate) mod strength;
 
 use super::{
     Profile, Strategy,
@@ -18,6 +22,7 @@ const MAX_WORK: usize = 32_768;
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Model {
+    Shape,
     Adaptive,
 }
 
@@ -54,13 +59,10 @@ impl Player {
     fn choose(self, game: &Game, seat: Seat, seed: &str) -> Result<Action> {
         match self {
             Self::Policy(profile) => game
-                .evaluate(seat, profile, seed)?
+                .evaluate(seat, profile, seed, None)?
                 .select(seed)?
                 .ok_or_else(|| error("NO_ACTION", "模拟玩家无可选动作")),
-            Self::Modeled {
-                model: Model::Adaptive,
-                perception,
-            } => {
+            Self::Modeled { model, perception } => {
                 let actions = game.legal(seat);
                 if let [only] = actions.as_slice() {
                     return Ok(only.clone());
@@ -74,6 +76,7 @@ impl Player {
                     },
                     perception,
                     seed,
+                    matches!(model, Model::Adaptive),
                 )
             }
         }
@@ -105,6 +108,10 @@ pub(crate) struct Config {
     profile: Player,
     #[serde(default = "opponents")]
     opponents: [Player; 3],
+    #[serde(skip)]
+    mix: Option<[opponents::Mix; 3]>,
+    #[serde(skip)]
+    lineups: Vec<[Player; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     summary_only: bool,
 }
@@ -140,7 +147,21 @@ struct Branch {
     won_claim: Option<bool>,
     outcome: Option<Outcome>,
     #[serde(skip)]
-    repeat: Option<crate::score::Points>,
+    repeat: Option<FollowUp>,
+}
+
+impl Branch {
+    fn net(&self) -> i64 {
+        let r = &self.outcome.as_ref().expect("仅比较完整样本").target;
+        r.net.0 + self.repeat.map_or(0, |p| p.delta[r.seat.index()])
+    }
+}
+
+// 保留四家净分，比较连庄后的相对名次。下一副又连庄时，当前庄次仍未结束。
+#[derive(Clone, Copy)]
+struct FollowUp {
+    delta: [i64; 4],
+    continues: bool,
 }
 
 #[derive(Serialize)]
@@ -285,8 +306,6 @@ fn repeat_deals(
 ) -> Result<(usize, bool)> {
     const WALL: u64 = 0x5749_4e44_0000_0000;
     const BOT: u64 = 0x5245_504c_0000_0000;
-    let mut players = Seats::from([(seat, config.profile)]);
-    players.extend(seat.others().into_iter().zip(config.opponents));
     let steps = trials
         .iter()
         .flat_map(|t| &t.branches)
@@ -295,6 +314,7 @@ fn repeat_deals(
     let mut remaining = MAX_WORK.saturating_sub(steps);
     let mut count = 0;
     for sample in trials {
+        let players = config.players(seat, sample.index)?;
         let mut cache = [None; 2];
         for branch in &mut sample.branches {
             let Some(win) = branch.outcome.as_ref().filter(|o| o.winner == Some(dealer)) else {
@@ -308,11 +328,14 @@ fn repeat_deals(
                 }
                 let index = u64::from(sample.index);
                 let seed = tiles::derive_seed(&config.sample_seed, WALL | index)?;
-                let game = Game::create(&json!({
-                    "game_id":"repeat","ruleset":crate::RULESET,"rules":rules,"dealer":dealer,
-                    "previous_jin_ding":gold.then_some(dealer),
-                    "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":seed}
-                }))?;
+                let game = Game::create_with_rules(
+                    &json!({
+                        "game_id":"repeat","dealer":dealer,
+                        "previous_jin_ding":gold.then_some(dealer),
+                        "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":seed}
+                    }),
+                    rules,
+                )?;
                 let trial = Trial {
                     seat,
                     players: &players,
@@ -325,7 +348,10 @@ fn repeat_deals(
                     return Ok((count, false));
                 };
                 remaining -= next.steps as usize;
-                *cached = Some(end.target.net);
+                *cached = Some(FollowUp {
+                    delta: SEATS.map(|s| end.delta[&s].0),
+                    continues: end.winner == Some(dealer),
+                });
             }
             branch.repeat = *cached;
         }
@@ -337,16 +363,25 @@ fn play(
     config: &Config,
     seat: Seat,
     actions: &[Action],
+    draw: impl FnMut(u32) -> Result<Game>,
+) -> (Vec<Sample>, Vec<Value>) {
+    play_range(config, seat, actions, 0..config.samples, draw)
+}
+
+fn play_range(
+    config: &Config,
+    seat: Seat,
+    actions: &[Action],
+    range: std::ops::Range<usize>,
     mut draw: impl FnMut(u32) -> Result<Game>,
 ) -> (Vec<Sample>, Vec<Value>) {
-    let mut players = Seats::from([(seat, config.profile)]);
-    players.extend(seat.others().into_iter().zip(config.opponents));
-    let mut trials = Vec::with_capacity(config.samples);
+    let mut trials = Vec::with_capacity(range.len());
     let mut failures = vec![];
-    for i in 0..config.samples {
+    for i in range {
         let index = config.sample_offset + i as u32;
         let sample = draw(index);
         let branches = sample.and_then(|root| {
+            let players = config.players(seat, index)?;
             let trial = Trial {
                 seat,
                 players: &players,

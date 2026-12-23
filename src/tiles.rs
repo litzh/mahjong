@@ -80,6 +80,9 @@ impl Mapping {
         pi.sort();
         Self { indicator, pi, lai }
     }
+    pub(crate) fn all_ordinary_jiang(self, mut tiles: impl Iterator<Item = Tile>) -> bool {
+        tiles.all(|t| t.is_jiang() && !self.special(t))
+    }
     pub fn special(self, t: Tile) -> bool {
         self.pi.contains(&t) || t == self.lai
     }

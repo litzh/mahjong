@@ -282,7 +282,7 @@ fn configured_round_keeps_rules_on_replay_branch_and_next_deal() {
             "rules":{"gang_shang_hua_zi_mo":false,"hai_di_zi_mo":false,"guo_shui":"same_tile",
                 "lai_allow_over_four":true,"tui_jin_repair":false,"tui_jin_stop_hu":true,
                 "peng_peng_all_wait":"four_open","pi_fan":0,"qi_pi_red":false,
-                "quan_qiu_ren_exemption":"include_discard_allow_pi","xia_yu_tiles":"all_suited",
+                "quan_qiu_ren_da_hu":false,"qiang_gang_fan":"zi_mo","xia_yu_tiles":"all_suited",
                 "xia_yu_duration":"first_chance","tui_jin_dealer":false,
                 "tui_jin_liability":"end_with_pi_exempt","closed_by_openings_only":true,
                 "stack_multipliers":false,"interim_multiplier":"lai_and_closed"}
@@ -318,6 +318,13 @@ fn configured_round_keeps_rules_on_replay_branch_and_next_deal() {
     let mut v2 = saved.clone();
     v2["record"]["replay_version"] = json!(2);
     v2["record"]["steps"] = json!([]);
+    {
+        let fields = &mut v2["record"]["initial"]["rules"];
+        fields.as_object_mut().unwrap().remove("qiang_gang_fan");
+        fields.as_object_mut().unwrap().remove("quan_qiu_ren_da_hu");
+        fields["quan_qiu_ren_exemption"] = json!("include_discard_allow_pi");
+    }
+    v2["session"]["config"]["rules"] = v2["record"]["initial"]["rules"].clone();
     for key in [
         "dealer_continues",
         "lai_allow_over_four",
@@ -618,8 +625,8 @@ fn advanced_advice_and_replay_use_only_the_human_view_and_frozen_budget() {
     assert_eq!(player["budget"]["samples"], 2);
     assert_eq!(player["budget"]["max_steps"], 256);
     assert_eq!(player["strategy"], "monte_carlo");
-    assert_eq!(player["version"], 3);
-    for version in [1, 2] {
+    assert_eq!(player["version"], 4);
+    for version in [1, 2, 3, 5, 6, 7] {
         let mut legacy = before.clone();
         legacy["session"]["players"]["B"]["version"] = json!(version);
         let old = Table::restore(new_id(), &legacy, None).unwrap();
@@ -628,7 +635,17 @@ fn advanced_advice_and_replay_use_only_the_human_view_and_frozen_budget() {
     assert!(t.analysis().unwrap().get("advice_l4").is_none());
     let hint = t.advice_l4().unwrap();
     assert_eq!(hint["profile"]["level"], 4);
-    assert_eq!(hint["profile"]["version"], 3);
+    assert_eq!(hint["profile"]["version"], 4);
+    let estimated = t.advice_l4_with_version(Some(5)).unwrap();
+    assert_eq!(estimated["profile"]["version"], 5);
+    assert_eq!(estimated["search"]["opponents"]["B"]["opening_discards"], 0);
+    assert_eq!(
+        estimated,
+        t.branch(new_id(), 0)
+            .unwrap()
+            .advice_l4_with_version(Some(5))
+            .unwrap()
+    );
     assert_eq!(hint["seat"], "A");
     assert_eq!(hint["search"]["complete_samples"], 8);
     assert_eq!(t.archive(), before);
@@ -678,6 +695,44 @@ fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
             assert_eq!(start["competition"]["dealer_turn"], turns % 4 + 1);
             assert_eq!(start["competition"]["finished"], false);
             assert!(t.next(new_id()).is_err());
+            if repeat && hand == 2 {
+                let hint = t.advice_l4().unwrap();
+                let wind = &hint["search"]["wind"];
+                assert_eq!(wind["remaining"], 16);
+                assert_eq!(wind["rank"], 1);
+                for row in start["competition"]["standings"].as_array().unwrap() {
+                    assert_eq!(wind["scores"][row["seat"].as_str().unwrap()], row["net"]);
+                }
+                assert_eq!(t.branch(new_id(), 0).unwrap().advice_l4().unwrap(), hint);
+                let calibrated = t.advice_l4_with_version(Some(6)).unwrap();
+                assert_eq!(
+                    calibrated["search"]["opponents"]["B"]["evidence"]["previous_hands"],
+                    1
+                );
+                assert_eq!(
+                    t.branch(new_id(), 0)
+                        .unwrap()
+                        .advice_l4_with_version(Some(6))
+                        .unwrap(),
+                    calibrated
+                );
+                let mut saved = t.archive();
+                let mut bad = saved.clone();
+                bad["session"]["history"][0]["reading"][0][1] = json!(65);
+                assert!(Table::restore(new_id(), &bad, None).is_err());
+                // 旧档没有公开观察摘要，不能从上副赢家或输赢分倒推出对手水平。
+                saved["session"]["history"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("reading");
+                let legacy = Table::restore(new_id(), &saved, None).unwrap();
+                let old = legacy.advice_l4_with_version(Some(6)).unwrap();
+                assert_eq!(
+                    old["search"]["opponents"]["B"]["evidence"]["previous_hands"],
+                    0
+                );
+                assert_eq!(legacy.advice_l4().unwrap(), hint);
+            }
             if hand == 1 {
                 play_winning_hand(&mut t, "2w");
             }

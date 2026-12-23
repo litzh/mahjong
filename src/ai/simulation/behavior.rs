@@ -77,12 +77,12 @@ struct Model<'a> {
     map: Mapping,
     hand: Counts,
     suit: Option<u8>,
-    threats: [Threat; 3],
+    threats: Option<[Threat; 3]>,
     late: bool,
 }
 
 impl<'a> Model<'a> {
-    fn new(input: &'a Observation<'a>) -> Result<Self> {
+    fn new(input: &'a Observation<'a>, defend: bool) -> Result<Self> {
         let p = input.position.as_ref();
         let map = p.mapping().ok_or_else(|| invalid("模拟缺少指示牌"))?;
         let mut hand = [0; 34];
@@ -91,29 +91,50 @@ impl<'a> Model<'a> {
                 hand[t.index()] += 1;
             }
         }
-        let threats = input.seat.others().map(|seat| Threat {
-            seat,
-            openings: p.openings(seat),
-            suit: suit_signal(p, seat),
+        let threats = defend.then(|| {
+            input.seat.others().map(|seat| Threat {
+                seat,
+                openings: p.openings(seat),
+                suit: suit_signal(p, seat),
+            })
         });
         Ok(Self {
             input,
             map,
             hand,
-            suit: suit_signal(p, input.seat),
+            suit: if defend {
+                suit_signal(p, input.seat)
+            } else {
+                None
+            },
             threats,
             late: input.late(),
         })
     }
 
-    fn danger(&self, tile: Tile) -> i32 {
+    fn danger(&self, tile: Tile, rob: bool) -> i32 {
+        let Some(threats) = &self.threats else {
+            return 0;
+        };
         let mut risk = 0;
-        for t in &self.threats {
+        for t in threats {
             if t.openings == 0 {
                 continue;
             }
             let (seen, recent) = self.input.discarded(t.seat, tile);
             let mut cost = t.openings as i32 + 2 * i32::from(self.late);
+            // 普通舍牌按实际出牌前的手牌判断。加杠被抢本已承包，不重复计险。
+            let p = &self.input.position;
+            if !rob
+                && t.openings == 4
+                && p.rules.legacy_exemption.is_none()
+                && p.check_quan_qiu_ren_liability(t.seat, Origin::DianPao, tile)
+                && !self
+                    .map
+                    .all_ordinary_jiang(p.hand.as_ref().unwrap().iter().copied())
+            {
+                cost += 7;
+            }
             if t.suit == Some(tile.suit()) {
                 // 同门两口时还要防第三口承包。近期打过也不能排除再吃碰或和牌。
                 cost += if t.openings == 2 { 7 } else { 5 };
@@ -178,7 +199,7 @@ impl<'a> Model<'a> {
                 after[tile.index()] -= 1;
                 let kong = matches!(action, JiaGang { .. });
                 let keep = self.suit == Some(tile.suit()) && !kong;
-                shape(&after) - 5 * i32::from(keep) + 3 * i32::from(kong) - self.danger(tile)
+                shape(&after) - 5 * i32::from(keep) + 3 * i32::from(kong) - self.danger(tile, kong)
             }
             DanGang { replace, .. } => shape(&self.hand) + 3 * i32::from(replace),
             Hu => unreachable!("有和必和"),
@@ -187,7 +208,7 @@ impl<'a> Model<'a> {
 }
 
 // 只比较同档动作，保留基础策略的和牌、补皮、推金、下雨和留癞优先级。
-fn weights(input: &Observation<'_>) -> Result<Vec<usize>> {
+fn weights(input: &Observation<'_>, defend: bool) -> Result<Vec<usize>> {
     let priorities = basic::priorities(input)?;
     let first = priorities
         .iter()
@@ -201,7 +222,7 @@ fn weights(input: &Observation<'_>) -> Result<Vec<usize>> {
     if weights.iter().sum::<usize>() == 1 {
         return Ok(weights);
     }
-    let model = Model::new(input)?;
+    let model = Model::new(input, defend)?;
     let scores: Vec<_> = input
         .legal_actions
         .iter()
@@ -225,8 +246,9 @@ pub(super) fn choose(
     input: &DecisionInput<'_>,
     perception: Perception,
     seed: &str,
+    defend: bool,
 ) -> Result<Action> {
-    let weights = weights(&Observation::new(input, perception)?)?;
+    let weights = weights(&Observation::new(input, perception)?, defend)?;
     // 按座位和步骤分流，不受其他分支耗用随机数影响。
     let mut index = ai::choose(seed, input.rev, input.seat, weights.iter().sum())?
         .ok_or_else(|| invalid("模拟无可选动作"))?;

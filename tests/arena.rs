@@ -42,6 +42,9 @@ fn study_only_and_invalid_experiments_fail_before_play() {
         ("dealer_schedule", json!("random")),
         ("previous_jin_ding", json!("A")),
         ("workers", json!(0)),
+        ("known_levels", json!(true)),
+        ("known_levels", json!(1)),
+        ("baseline_current_hand_only", json!(true)),
         ("timing", json!(1)),
         ("records", json!("some")),
         ("game_id", json!("current")),
@@ -70,6 +73,8 @@ fn wind_pairs_carry_scores_dealer_and_gold_until_sixteen_transfers() {
     assert_eq!(s["pairs"], 8);
     assert_eq!(s["matches"], 16);
     assert_eq!(s["paired"]["score_unit"], "one_wind");
+    assert_eq!(s["paired"]["mean_rank_gain"], 0.);
+    assert_eq!(s["paired"]["rank_ci95"], json!([0., 0.]));
     assert_eq!(s["paired"]["ci95"], json!([0., 0.]));
     assert_eq!(s["games"], s["quality"]["verified_replays"]);
     assert_eq!(report["records"].as_object().unwrap().len(), 2);
@@ -375,4 +380,130 @@ fn a_short_l4_budget_reports_the_simulations_and_replays_the_l3_fallback() {
     assert!(quality["fallbacks"].as_u64().unwrap() > 0);
     assert_eq!(quality["diverging_pairs"], 0);
     assert_eq!(result["summary"]["paired"]["mean_delta"], 0.);
+}
+
+#[test]
+fn known_opponents_only_change_the_candidate_and_allow_first_divergence_replay() {
+    let mut cfg: Value = include_str!("../examples/arena-opponents.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|q| q["id"] == "known-vs-estimated-mixed")
+        .unwrap()["params"]
+        .take();
+    cfg["wall_seeds"] = json!(["22001"]);
+    cfg["timing"] = json!(false);
+    cfg["records"] = json!("all");
+    for arm in ["candidate", "baseline"] {
+        cfg[arm]["budget"] = json!({"candidates":2,"samples":2});
+    }
+    let r = arena::run(&cfg).unwrap();
+    assert_eq!(r["status"], "ok");
+    assert_eq!(r["config"]["known_levels"], true);
+    assert_eq!(r["config"]["candidate"], r["config"]["baseline"]);
+    assert_eq!(r["summary"]["quality"]["verified_replays"], 8);
+    let pair = r["seeds"][0]["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| !p["first_difference"].is_null())
+        .unwrap();
+    let diff = &pair["first_difference"];
+    let mut e = Engine::study();
+    let record = &r["records"][pair["candidate"]["id"].as_str().unwrap()];
+    call(
+        &mut e,
+        "replay.load",
+        json!({"game_id":"fork","record":record,"until_rev":diff["rev"]}),
+    );
+    let mut args = json!({"game_id":"fork","seat":pair["target"],"expect_rev":diff["rev"],
+        "profile":cfg["candidate"],"bot_seed":cfg["bot_seed"]});
+    assert_eq!(
+        call(&mut e, "ai.decide", args.clone())["action"],
+        diff["baseline"]
+    );
+    args["opponents"] = cfg["opponents"].clone();
+    assert_eq!(
+        call(&mut e, "arena.decide", args)["action"],
+        diff["candidate"]
+    );
+}
+
+#[test]
+#[ignore = "全风历史对照，含连庄与首次行为分歧复算"]
+fn wind_history_only_affects_later_hands_and_first_difference_replays() {
+    let mut q: Value =
+        serde_json::from_str(include_str!("../examples/arena-history.jsonl")).unwrap();
+    let cfg = &mut q["params"];
+    cfg["wall_seeds"] = json!(["30301"]);
+    cfg["timing"] = json!(false);
+    let result = arena::run(cfg).unwrap();
+    assert_eq!(result["status"], "ok");
+    let mut checked = 0;
+    for pair in result["seeds"][0]["pairs"].as_array().unwrap() {
+        let diff = &pair["first_difference"];
+        let hand = diff["hand"].as_u64().unwrap();
+        assert!(hand >= 2);
+        assert_eq!(diff["wind"]["form"]["hands"], hand - 1);
+        assert_eq!(diff["wind"]["scores"], diff["baseline_wind"]["scores"]);
+        assert_eq!(
+            diff["wind"]["rotations"],
+            diff["baseline_wind"]["rotations"]
+        );
+        assert!(diff["baseline_wind"].get("form").is_none());
+        let id = pair["candidate"]["rounds"][hand as usize - 1]["id"]
+            .as_str()
+            .unwrap();
+        if let Some(record) = result["records"].get(id) {
+            let mut e = Engine::study();
+            call(
+                &mut e,
+                "replay.load",
+                json!({"game_id":"check","record":record,"until_rev":diff["rev"]}),
+            );
+            for (arm, context) in [("candidate", "wind"), ("baseline", "baseline_wind")] {
+                let choice = call(
+                    &mut e,
+                    "ai.decide",
+                    json!({"game_id":"check","profile":cfg[arm],
+                    "expect_rev":diff["rev"],"seat":pair["target"],"bot_seed":diff["bot_seed"],"wind":diff[context]}),
+                );
+                assert_eq!(choice["action"], diff[arm]);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn v7_counts_only_target_reviews_and_reconciles_the_simulation_budget() {
+    let run = arena::run(&json!({
+        "ruleset":RULESET, "wall_seeds":["33001"], "bot_seed":"7371",
+        "candidate":{"level":4,"version":7,"budget":{"samples":4,"candidates":2}},
+        "baseline":{"level":3}, "opponents":[{"level":1},{"level":2},{"level":3}]
+    }))
+    .unwrap();
+    assert_eq!(run["status"], "ok");
+    let s = &run["summary"];
+    assert!(s["baseline"].get("stability").is_none());
+    let totals = &s["candidate"]["stability"];
+    for (field, value) in totals.as_object().unwrap() {
+        let count = run["seeds"][0]["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                p["candidate"]["search"]["stability"][field]
+                    .as_u64()
+                    .unwrap_or_default()
+            })
+            .sum::<u64>();
+        assert_eq!(value.as_u64(), Some(count), "{field}");
+    }
+    let n = |k: &str| totals[k].as_u64().unwrap();
+    assert!(n("searches") > 0);
+    assert_eq!(n("sample_limit"), 4 * n("searches"));
+    assert_eq!(n("samples"), n("sample_limit") - 2 * n("early_stops"));
+    assert_eq!(n("proposals"), n("blocked") + n("changes"));
+    assert_eq!(s["quality"]["simulations"], 2 * n("samples"));
 }

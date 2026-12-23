@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bot } from 'lucide-react'
 import { Tile } from './Art'
-import { type Action, type Analysis, type Candidate, type Evaluation, type Progress, label, rolloutNames, seats, tileName, wind } from './model'
+import { type Action, type Analysis, type Candidate, type Evaluation, type Progress, type Seat, type StabilityCheck, label, rolloutNames, seats, tileName, wind } from './model'
 
 function describe(a: Action) {
   if (a.use) return '吃 ' + a.use.map(tileName).join('、')
@@ -21,7 +21,7 @@ const explanations: Record<string, string> = {
   PUSH_PI: '履行推金义务',
   ROB_RISK: '有被抢杠的风险',
   FEED_SUIT: '可能给同门两口的对手第三口，有承包风险',
-  FULL_HAND_LIABILITY: '若对手全求人和牌，本手不满足全将豁免',
+  FULL_HAND_LIABILITY: '这张二五八可能触发全求人承包，手中仍有非普通将牌',
   ASSIST_OPPONENT: '新增番数可能让对手硬自摸达到起和或金顶门槛',
   REDUCE_CLOSED_LOSS: '降低未开口时的赔付风险',
   INTERIM: '可触发途中结算',
@@ -105,6 +105,52 @@ function Tactics({ plan }: { plan: NonNullable<Progress['tactics']> }) {
 const signed = (n: number) => (n > 0 ? '+' : '') + Number(n.toFixed(2))
 const interval = (ci: [number, number]) => signed(ci[0]) + ' 至 ' + signed(ci[1])
 
+function OpponentModels({ mixes }: { mixes: NonNullable<Evaluation['search']>['opponents'] }) {
+  if (!mixes) return null
+  const calibrated = seats.some((s) => mixes[s]?.evidence)
+  return (
+    <details className="opponent-models" onToggle={(event) => {
+      if (event.currentTarget.open) event.currentTarget.scrollIntoView({ block: 'start' })
+    }}>
+      <summary>各家模拟打法</summary>
+      {seats.map((s) => {
+        const m = mixes[s]
+        if (!m) return null
+        const e = m.evidence
+        if (e) {
+          const sum = e.likelihood.reduce((a, b) => a + b, 0)
+          const clues = [
+            m.opening_discards && '牌河前 ' + m.opening_discards + ' 张',
+            e.links && '疑似拆搭 ' + e.links + ' 次',
+            e.chi && '吃 ' + e.chi,
+            e.peng && '碰或加杠 ' + e.peng,
+            e.kong && '点杠 ' + e.kong,
+            e.previous_hands && '此前 ' + e.previous_hands + ' 副',
+          ].filter(Boolean)
+          return (
+            <div key={s}>
+              <b>{wind(s)}家</b> · {clues.length ? clues.join(' · ') : '暂无线索，三档等权'}
+              <div>估计 {e.likelihood.map((x, i) => 'L' + (i + 1) + ' ' + (100 * x / sum).toFixed(0) + '%').join(' · ')}</div>
+              <div>模拟 {m.basic} 组基础 · {m.shape} 组牌形 · {m.adaptive} 组攻防</div>
+            </div>
+          )
+        }
+        const total = m.basic + m.shape + m.adaptive
+        const pct = (x: number) => (100 * x / total).toFixed(1) + '%'
+        return (
+          <div key={s}>
+            {wind(s)}家 · {m.opening_discards ? '依据牌河前 ' + m.opening_discards + ' 张' : '缺少有序弃牌，三档等权'}
+            <div>基础 {pct(m.basic)} · 牌形 {pct(m.shape)} · 攻防 {pct(m.adaptive)}</div>
+          </div>
+        )
+      })}
+      <small>{calibrated
+        ? '等级由公开行为估计。每档玩家可能采用多种打法，模拟组数按实测动作分布分配。'
+        : '每组模拟按这些比例为三家分别抽取打法。比例只反映本副线索。'}</small>
+    </details>
+  )
+}
+
 function Inference({ signals }: { signals: NonNullable<Evaluation['search']>['inference'] }) {
   if (!signals) return null
   if (!Object.keys(signals).length) return <small>暂无线索，均匀采样。</small>
@@ -135,17 +181,71 @@ function Inference({ signals }: { signals: NonNullable<Evaluation['search']>['in
   )
 }
 
-function Simulation({ search, current, version }: { version: keyof typeof rolloutNames; search: NonNullable<Evaluation['search']>; current: Candidate }) {
+function Placement({ context, seat, current }: {
+  context: NonNullable<NonNullable<Evaluation['search']>['wind']>
+  seat: Seat
+  current: Candidate
+}) {
+  const { scores, remaining, rank, leader, compared_to, changed, net_choice, ci95 } = context
+  const units = (s: Seat) => scores[s].num * (6 / scores[s].den)
+  const gap = (units(seat) - Math.max(...seats.filter((s) => s !== seat).map(units))) / 6
+  const margin = gap === 0 ? '并列第一' : gap > 0
+    ? '领先第二名 ' + Number(gap.toFixed(2)) + ' 分'
+    : '距第一名 ' + Number((-gap).toFixed(2)) + ' 分'
+  const outcome = current.estimate?.wind
+  return (
+    <div className="placement-advice">
+      <b>{remaining === 1 ? '末庄' : '含本庄还剩 ' + remaining + ' 庄'} · {gap === 0 ? margin : '当前第 ' + rank + ' 名'}</b>
+      {gap !== 0 && <div>{margin}</div>}
+      {outcome && <>
+        <div>预计最终名次 <b>{outcome.projected_rank.toFixed(2)}</b></div>
+        <div>模拟结束时居首 {(outcome.first_rate * 100).toFixed(1)}%（含并列）</div>
+        {outcome.finish_rate < 1 && <small>{outcome.finish_rate > 0 ? '部分样本仍在连庄。' : ''}未打完一风的样本按分差和剩余庄次估算名次。</small>}
+      </>}
+      <small>{describe(leader)} 相对 {describe(compared_to)} 的名次提升 95% 区间为 {interval(ci95)}。
+        {changed ? '从' + describe(net_choice) + '改选' + describe(leader) + '。'
+          : describe(leader) === describe(net_choice) ? '沿用净分建议。' : '未满足改选条件，保留净分建议。'}
+      </small>
+    </div>
+  )
+}
+
+function Review({ check, goal }: { check: StabilityCheck; goal: string }) {
+  const reasons = {
+    pilot_disagrees: '首批未选出相同动作',
+    not_confirmed: '后批优势消失',
+    single_gain: '去掉后批最高收益后优势消失',
+    defense: '加重最差损失后优势消失',
+    confirmed: '通过复核',
+  }
+  return (
+    <small>{goal} · 首批 {signed(check.pilot_delta)}，后批 {signed(check.confirmation_delta)}。
+      {check.strong_threats.length > 0 && '对疑似强手' + check.strong_threats.map(wind).join('、') + '家的风险上升。'}
+      {reasons[check.outcome]}{check.outcome === 'confirmed' ? '。' : '，放弃这次改选。'}
+    </small>
+  )
+}
+
+function Simulation({ search, current, version, seat }: { seat: Seat; version: keyof typeof rolloutNames; search: NonNullable<Evaluation['search']>; current: Candidate }) {
   if (search.fallback) {
     return <p>{search.fallback === 'step_limit' ? '部分模拟尚未终局' : '局面信息不足'}，沿用 L3 建议。</p>
   }
   const estimate = current.estimate
+  const review = search.stability
   const changed = search.leader && describe(search.leader) !== describe(search.baseline)
   return (
     <div className="simulation">
       <strong>{search.candidates} 个动作 · {search.complete_samples} 组配对模拟</strong>
-      <div>模拟打法 · {rolloutNames[version]}</div>
+      <div>模拟打法 · {rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
+      {review && <div className="stability">
+        上限 {review.limit} 组 · 首批 {review.pilot_samples} 组
+        {review.confirmation_samples ? ' · 后批 ' + review.confirmation_samples + ' 组' : '，L3 首选未落后，提前结束。'}
+        {review.net && <Review check={review.net} goal="净分差" />}
+        {review.placement && <Review check={review.placement} goal="名次提升" />}
+      </div>}
+      {search.wind && <Placement context={search.wind} seat={seat} current={current} />}
       <Inference signals={search.inference} />
+      <OpponentModels mixes={search.opponents} />
       {estimate ? (
         <>
           {search.repeat_simulations !== undefined && (
@@ -153,15 +253,16 @@ function Simulation({ search, current, version }: { version: keyof typeof rollou
               <small>庄家和牌率 {((estimate.repeat?.rate ?? 0) * 100).toFixed(1)}%，连庄时多模拟一副。</small>
             </div>
           )}
-          <div>平均净分 <b>{signed(estimate.mean_net)}</b> · 排名 {estimate.rank}</div>
+          <div>平均净分 <b>{signed(estimate.mean_net)}</b> · 净分排名 {estimate.rank}</div>
           {estimate.ci95 && <div>95% 区间 {interval(estimate.ci95)}</div>}
           <div>和牌 {(estimate.attack.hu.rate * 100).toFixed(1)}% · 点炮 {(estimate.defense.dian_pao.rate * 100).toFixed(1)}%</div>
         </>
       ) : <div>此动作未入选模拟，以下为 L3 分析。</div>}
-      {search.leader && search.compared_to && search.ci95 && (
+      {!search.wind && search.leader && search.compared_to && search.ci95 && (
         <small>
           {describe(search.leader)} 相对 {describe(search.compared_to)} 的净分差区间为 {interval(search.ci95)}。
-          {search.evidence === 'insufficient'
+          {review?.net && review.net.outcome !== 'confirmed' ? '复核后保留 L3 首选。'
+            : search.evidence === 'insufficient'
             ? (changed ? '优势不明确，保留 L3 首选。' : '尚不能确认稳定优势。')
             : (changed ? '本次模拟支持调整 L3 首选。' : '模拟与 L3 建议一致。')}
         </small>
@@ -176,7 +277,9 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
   const simulated = !!advice?.search && !advice.search.fallback
   const rows = [...(advice?.candidates ?? [])].sort((a, b) => {
     if (level === 4) {
-      const order = b.probability - a.probability || (a.estimate?.rank ?? 99) - (b.estimate?.rank ?? 99)
+      const order = b.probability - a.probability
+        || (a.estimate?.wind?.projected_rank ?? 99) - (b.estimate?.wind?.projected_rank ?? 99)
+        || (a.estimate?.rank ?? 99) - (b.estimate?.rank ?? 99)
       if (order) return order
     }
     return (b.score ?? b.probability) - (a.score ?? a.probability)
@@ -198,7 +301,7 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
         </div>
       ) : <h3>当前手牌</h3>}
       {current && current !== best && <div className="preview">对比 · {describe(current.action)}</div>}
-      {advice?.search && <Simulation search={advice.search} current={current} version={advice.profile.version} />}
+      {advice?.search && <Simulation seat={advice.seat} search={advice.search} current={current} version={advice.profile.version} />}
       {current?.facts && (
         <small>{current.facts.replacement ? '补牌前' : current.facts.follow_up ? '后续出牌后' : current.action.type === 'pass' ? '过牌后' : '出牌后'}</small>
       )}
@@ -217,7 +320,7 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
       {rows.length > 1 && best.score != null && (
         <details className="compare-actions">
           <summary>比较全部 {rows.length} 个动作</summary>
-          <div><span>动作</span><span>向听</span><span>进张</span><span>{simulated ? '均分' : '评分'}</span></div>
+          <div><span>动作</span><span>向听</span><span>进张</span><span>{advice?.search?.wind ? '预计名次' : simulated ? '均分' : '评分'}</span></div>
           {rows.map((c, i) => (
             <button
               key={i}
@@ -231,10 +334,10 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
               <span>{describe(c.action)}</span>
               <span>{c.facts?.shanten}</span>
               <span>{c.facts?.unseen_total}</span>
-              <span>{simulated ? (c.estimate ? signed(c.estimate.mean_net) : '—') : c.score}</span>
+              <span>{c.estimate?.wind ? c.estimate.wind.projected_rank.toFixed(2) : simulated ? (c.estimate ? signed(c.estimate.mean_net) : '—') : c.score}</span>
             </button>
           ))}
-          <p>点击预览，不会出牌。{simulated ? '建议动作置顶，均分含本次模拟的全部净分。横线表示未参与模拟。' : '评分仅用于比较本次选择。未见牌包含他家暗牌，补牌按未见张数估算。'}</p>
+          <p>点击预览，不会出牌。{advice?.search?.wind ? '建议动作置顶，预计名次越小越好。横线表示未参与模拟。' : simulated ? '建议动作置顶，均分含本次模拟的全部净分。横线表示未参与模拟。' : '评分仅用于比较本次选择。未见牌包含他家暗牌，补牌按未见张数估算。'}</p>
         </details>
       )}
     </section>

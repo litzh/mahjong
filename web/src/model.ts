@@ -13,7 +13,7 @@ export type Perception = {
   meld_source_memory: number | null
   wall: { mode: 'exact' | 'stage' | 'unknown' } | { mode: 'bucket'; size: number }
 }
-export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断' } as const
+export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断', 4: '持牌推断与比赛名次', 5: '持牌推断与分家模拟 v5', 6: '分家模拟 v6', 7: '稳定模拟 v7' } as const
 export type Budget = { samples: number; candidates: number; max_steps: number }
 export type Players = BySeat<{ type: 'human' } | {
   type: 'ai'
@@ -163,7 +163,7 @@ export function seatStrategy(t: Table, s: Seat) {
   const p = t.session.players[s]
   if (p.type === 'human') return '我'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
-  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + p.budget.samples + ' 组模拟 · ' + rolloutNames[p.version] : '')
+  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.version === 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + rolloutNames[p.version] : '')
 }
 export type Judgment = {
   can_hu: boolean | null
@@ -206,15 +206,45 @@ export type Candidate = {
     rank: number
     mean_net: number
     repeat?: { rate: number; mean_current: number; mean_extra: number }
+    wind?: { projected_rank: number; first_rate: number; finish_rate: number }
     ci95: [number, number] | null
     attack: { hu: { rate: number } }
     defense: { dian_pao: { rate: number } }
   }
 }
+export type StabilityCheck = {
+  outcome: 'confirmed' | 'pilot_disagrees' | 'not_confirmed' | 'single_gain' | 'defense'
+  pilot_delta: number
+  confirmation_delta: number
+  strong_threats: Seat[]
+}
+
 export type Evaluation = {
+  seat: Seat
   profile: { version: keyof typeof rolloutNames }
   candidates: Candidate[]
   search?: {
+    stability?: {
+      limit: number
+      pilot_samples: number
+      confirmation_samples: number
+      net: StabilityCheck | null
+      placement: StabilityCheck | null
+    }
+    opponents?: Partial<BySeat<{
+      opening_discards: number
+      basic: number
+      shape: number
+      adaptive: number
+      evidence?: {
+        chi: number
+        peng: number
+        kong: number
+        links: number
+        previous_hands: number
+        likelihood: [number, number, number]
+      }
+    }>>
     inference?: Partial<BySeat<{
       known_discards: number
       read_weight: number
@@ -230,6 +260,18 @@ export type Evaluation = {
     candidates: number
     complete_samples: number
     repeat_simulations?: number
+    wind?: {
+      rotations: number
+      remaining: number
+      rank: number
+      scores: BySeat<Fraction>
+      net_choice: Action
+      leader: Action
+      compared_to: Action
+      mean_rank_gain: number
+      ci95: [number, number]
+      changed: boolean
+    }
     fallback: 'incomplete_position' | 'step_limit' | null
     mean_delta: number | null
     ci95: [number, number] | null

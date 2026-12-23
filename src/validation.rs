@@ -5,6 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn read_position(x: &Value) -> Result<Position> {
     let mut p: Position = parse(x)?;
+    if matches!(p.replay_version, Some(1..=4)) {
+        if p.rules.legacy_exemption.is_none() {
+            p.rules = Rules::from_old_fields(x.get("rules").unwrap_or(&json!({})))?;
+        }
+    } else if p.rules.legacy_exemption.is_some() {
+        return Err(invalid("全将豁免是固定规则，旧配置仅用于旧版牌谱"));
+    }
     if p.legacy() {
         let legacy = p.rules.legacy();
         let rules = &x["rules"];
@@ -18,7 +25,7 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
         p.rules = legacy;
     }
     let compatible = match p.replay_version {
-        None | Some(REPLAY_VERSION) => true,
+        None | Some(4 | REPLAY_VERSION) => true,
         Some(2 | 3) => !p.rules.dealer_continues,
         Some(1) => p.rules == Rules::V1,
         _ => false,

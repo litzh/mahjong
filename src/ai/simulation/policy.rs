@@ -1,6 +1,8 @@
 //! L4 只在 L3 的短名单上做一次配对搜索，续局使用版本指定的轻量模型，禁止递归。
 pub use super::estimate::Ranked as Estimate;
-use super::{Config, MAX_WORK, Perception, Player, Sampler, Sampling, estimate, play};
+use super::{
+    Config, MAX_WORK, Perception, Player, Sampler, Sampling, estimate, play_range, stability,
+};
 use crate::{
     Result,
     ai::{Candidate, Observation, Profile, Reason, sampling::Signal},
@@ -55,6 +57,12 @@ pub(crate) fn read_budget<'de, D: serde::Deserializer<'de>>(
 pub struct Search {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference: Option<Seats<Signal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opponents: Option<Seats<super::opponents::Mix>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) wind: Option<super::placement::Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stability: Option<stability::Review>,
     pub baseline: Action,
     pub leader: Option<Action>,
     pub compared_to: Option<Action>,
@@ -85,6 +93,8 @@ pub(in crate::ai) fn evaluate(
     rows: &mut [Candidate],
     rev: u64,
     bot_seed: &str,
+    wind: Option<crate::ai::WindContext>,
+    reference: Option<[crate::ai::Strategy; 3]>,
 ) -> Result<Option<Search>> {
     let budget = profile.budget;
     budget.validate().map_err(invalid)?;
@@ -103,6 +113,9 @@ pub(in crate::ai) fn evaluate(
     let actions: Vec<_> = shortlist.iter().map(|&i| rows[i].action.clone()).collect();
     let mut search = Search {
         inference: None,
+        opponents: None,
+        wind: None,
+        stability: None,
         baseline: actions[0].clone(),
         leader: None,
         compared_to: None,
@@ -120,7 +133,9 @@ pub(in crate::ai) fn evaluate(
         .and_then(|x| x.checked_add(input.seat.index() as u64))
         .ok_or_else(|| invalid("版本超出随机流范围"))?;
     let sample_seed = tiles::derive_seed(&tiles::derive_seed(bot_seed, u64::MAX - 4)?, stream)?;
-    let config = Config {
+    let mut config = Config {
+        mix: None,
+        lineups: Vec::new(),
         sample_seed,
         sampling: if profile.version >= 3 {
             Sampling::Inferred
@@ -142,9 +157,38 @@ pub(in crate::ai) fn evaluate(
         Err(e) => return Err(e),
     };
     search.inference = sampler.signals().cloned();
-    let (mut trials, failures) = play(&config, input.seat, &actions, |i| {
-        sampler.draw(&config.sample_seed, i)
-    });
+    if profile.version >= 6 {
+        search.opponents =
+            Some(config.stratify(input, profile.perception, wind.and_then(|w| w.form))?);
+    } else if profile.version == 5 {
+        search.opponents =
+            config.set_models(input.seat, profile.perception, sampler.signals(), reference);
+    }
+    let review = profile.version >= 7;
+    let split = if review {
+        budget.samples / 2
+    } else {
+        budget.samples
+    };
+    let run = |range| {
+        play_range(&config, input.seat, &actions, range, |i| {
+            sampler.draw(&config.sample_seed, i)
+        })
+    };
+    let (mut trials, mut failures) = run(0..split);
+    let repeat_dealer = input
+        .position
+        .dealer
+        .filter(|_| input.position.rules.dealer_continues);
+    if review
+        && failures.is_empty()
+        && trials.iter().all(|t| t.complete)
+        && stability::expand(&trials, input.seat, wind, repeat_dealer)
+    {
+        let (more, errors) = run(split..budget.samples);
+        trials.extend(more);
+        failures.extend(errors);
+    }
     if let Some(failure) = failures.first() {
         let mut err = crate::error("SIMULATION_FAILED", "L4 模拟执行失败，无法比较候选");
         err["details"] = failure.clone();
@@ -152,7 +196,15 @@ pub(in crate::ai) fn evaluate(
     }
     search.simulations = trials.len() * actions.len();
     search.complete_samples = trials.iter().filter(|s| s.complete).count();
-    if search.complete_samples < budget.samples {
+    if review && trials.len() < budget.samples {
+        stability::recount(
+            &config,
+            input.seat,
+            search.opponents.as_mut().unwrap(),
+            trials.len(),
+        );
+    }
+    if search.complete_samples < trials.len() {
         return Ok(Some(search.fallback(rows, "step_limit")));
     }
     if profile.version >= 3 && input.position.rules.dealer_continues {
@@ -170,7 +222,7 @@ pub(in crate::ai) fn evaluate(
         }
     }
     // 同分沿用 L3 优先级。启发式分仅负责初筛，不与结算分相加。
-    let report =
+    let mut report =
         estimate::summarize(&actions, &actions, &trials, 0, &config)?.expect("全部样本均已完成");
     let leader = &report.ranking[0].action;
     let lead = if leader == &search.baseline {
@@ -188,11 +240,57 @@ pub(in crate::ai) fn evaluate(
     search.ci95 = lead.ci95;
     search.evidence = stats::evidence(lead.ci95);
     // 短预算下罕见的大额结算足以改变均值。只有配对区间下界为正才推翻 L3 首选。
-    let choice = if lead.ci95.is_some_and(|[lo, _]| lo > 0.) {
+    let mut choice = if lead.ci95.is_some_and(|[lo, _]| lo > 0.) {
         leader.clone()
     } else {
         search.baseline.clone()
     };
+    let comparison = review.then(|| stability::Comparison {
+        seat: input.seat,
+        actions: &actions,
+        rows,
+        opponents: search.opponents.as_ref().unwrap(),
+        trials: &trials,
+        split,
+    });
+    if let Some(cmp) = &comparison {
+        let net = (choice != search.baseline).then(|| cmp.check(&search.baseline, &choice, None));
+        if net.as_ref().is_some_and(|check| !check.accepted()) {
+            choice = search.baseline.clone();
+        }
+        search.stability = Some(stability::Review {
+            limit: budget.samples,
+            pilot_samples: split,
+            confirmation_samples: trials.len() - split,
+            net,
+            placement: None,
+        });
+    }
+    if let Some(mut ctx) = wind {
+        // 赛况解释只返回公开积分，无需回显跨副模型输入。
+        ctx.form = None;
+        let mut decision = super::placement::evaluate(
+            ctx,
+            input.seat,
+            &actions,
+            &trials,
+            &config.sample_seed,
+            &mut report.ranking,
+            &choice,
+        )?;
+        if decision.changed
+            && decision.leader != search.baseline
+            && let Some(cmp) = comparison
+        {
+            let check = cmp.check(&choice, &decision.leader, Some(ctx));
+            decision.changed = check.accepted();
+            search.stability.as_mut().unwrap().placement = Some(check);
+        }
+        if decision.changed {
+            choice = decision.leader.clone();
+        }
+        search.wind = Some(decision);
+    }
     for result in report.ranking {
         let c = rows.iter_mut().find(|c| c.action == result.action).unwrap();
         c.weight = usize::from(c.action == choice);

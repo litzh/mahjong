@@ -175,7 +175,7 @@ fn built_in_cases() {
     assert_eq!((initial.len(), added.len()), (128, 102));
     assert!(added.keys().all(|id| !initial.contains_key(id)));
     initial.extend(added);
-    assert_eq!(initial.values().sum::<usize>(), 332);
+    assert_eq!(initial.values().sum::<usize>(), 345);
     let shanten = counts(include_str!("../cases/shanten.jsonl"));
     assert_eq!(shanten.len(), 96);
     assert_eq!(shanten.values().sum::<usize>(), 140);
@@ -1106,16 +1106,20 @@ fn discard_limits_apply_to_analysis_by_source_and_respect_missing_fan() {
 fn rules_are_resolved_once_and_replayed_without_fallback() {
     let mut g = Engine::study();
     let defaults = call(&mut g, "rules", "rules.defaults", json!({}))["rules"].take();
-    assert_eq!(defaults.as_object().unwrap().len(), 18);
+    assert_eq!(defaults.as_object().unwrap().len(), 19);
     assert_eq!(defaults["gang_shang_hua_zi_mo"], true);
     assert_eq!(defaults["hai_di_zi_mo"], true);
-    assert!(defaults.get("qiang_gang_fan").is_none());
+    assert_eq!(defaults["qiang_gang_fan"], "dian_pao");
+    assert_eq!(defaults["quan_qiu_ren_da_hu"], true);
+    assert!(defaults.get("quan_qiu_ren_exemption").is_none());
     let mut args = create(seed(42), "A");
     for rules in [
         json!([]),
         json!(null),
         json!({"pi_fan":2}),
-        json!({"qiang_gang_fan":"zi_mo"}),
+        json!({"qiang_gang_fan":"off"}),
+        json!({"quan_qiu_ren_exemption":"remaining"}),
+        json!({"quan_qiu_ren_da_hu":1}),
         json!({"guo_shui":"yes"}),
         json!({"hai_di_zi_mo":1}),
     ] {
@@ -1151,7 +1155,7 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
         .unwrap();
     act(&mut g, 0, "A", discard.clone());
     let full = record(&mut g, "full");
-    assert_eq!(full["replay_version"], 4);
+    assert_eq!(full["replay_version"], 5);
     assert_eq!(full["initial"]["rules"], expected);
     assert_eq!(record(&mut g, "public")["rules"], expected);
     let mut loaded = Engine::study();
@@ -1191,7 +1195,30 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
             "INCOMPATIBLE_REPLAY"
         );
     }
-    let mut v3 = full.clone();
+    let mut v4 = full.clone();
+    v4["replay_version"] = json!(4);
+    v4["initial"]["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("quan_qiu_ren_da_hu");
+    v4["initial"]["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("qiang_gang_fan");
+    v4["initial"]["rules"]["quan_qiu_ren_exemption"] = json!("include_discard_allow_pi");
+    let mut historic = Engine::study();
+    call(
+        &mut historic,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":v4}),
+    );
+    assert_eq!(record(&mut historic, "full"), v4);
+    assert_eq!(
+        view(&mut historic, "A")["position"]["rules"],
+        v4["initial"]["rules"]
+    );
+    let mut v3 = v4.clone();
     v3["replay_version"] = json!(3);
     v3["initial"]["rules"]
         .as_object_mut()
@@ -1238,6 +1265,15 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
     );
     let mut legacy_defaults = defaults;
     legacy_defaults["lai_allow_over_four"] = json!(true);
+    legacy_defaults
+        .as_object_mut()
+        .unwrap()
+        .remove("quan_qiu_ren_da_hu");
+    legacy_defaults
+        .as_object_mut()
+        .unwrap()
+        .remove("qiang_gang_fan");
+    legacy_defaults["quan_qiu_ren_exemption"] = json!("remaining");
     assert_eq!(view(&mut legacy, "A")["position"]["rules"], legacy_defaults);
     assert_eq!(view(&mut legacy, "A")["position"]["replay_version"], 1);
     assert_eq!(record(&mut legacy, "full"), v1);

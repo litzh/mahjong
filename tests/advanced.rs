@@ -108,11 +108,14 @@ fn the_model_is_frozen_and_only_changes_the_simulated_continuations() {
         .as_object_mut()
         .unwrap()
         .remove("version");
-    let third = ok(&mut e, q);
-    assert_eq!(third["evaluation"]["profile"]["version"], 3);
-    assert_eq!(third["evaluation"]["search"]["inference"], json!({}));
-    assert_eq!(third["evaluation"]["candidates"], b["candidates"]);
-    assert_eq!(third["action"], new["action"]);
+    let current = ok(&mut e, q.clone());
+    assert_eq!(current["evaluation"]["profile"]["version"], 4);
+    q["params"]["profile"]["version"] = json!(4);
+    assert_eq!(ok(&mut e, q), current);
+    assert!(current["evaluation"]["search"].get("opponents").is_none());
+    assert_eq!(current["evaluation"]["search"]["inference"], json!({}));
+    assert_eq!(current["evaluation"]["candidates"], b["candidates"]);
+    assert_eq!(current["action"], new["action"]);
     assert_eq!(ok(&mut e, example("adaptive")), new);
     assert_eq!(ok(&mut e, example("switch")), old);
 }
@@ -122,7 +125,7 @@ fn budgets_are_bounded_frozen_and_non_recursive() {
     let profile = Profile::new(Strategy::MonteCarlo);
     let v = json!(profile);
     assert_eq!(v["level"], 4);
-    assert_eq!(v["version"], 3);
+    assert_eq!(v["version"], 4);
     assert_eq!(
         v["budget"],
         json!({"samples":8,"candidates":3,"max_steps":256})
@@ -133,7 +136,8 @@ fn budgets_are_bounded_frozen_and_non_recursive() {
         json!({"level":3,"budget":{}}),
         json!({"level":3,"version":2}),
         json!({"level":4,"version":0}),
-        json!({"level":4,"version":4}),
+        json!({"level":4,"version":8}),
+        json!({"level":4,"known_levels":true}),
         json!({"level":4,"version":null}),
         json!({"model":"adaptive"}),
         json!({"level":4,"budget":null}),
@@ -239,7 +243,17 @@ fn hidden_deals_and_replay_identifiers_cannot_affect_estimates() {
         q["params"]["profile"]["version"] = json!(3);
         q["params"]["seat"] = json!("B");
         q["params"]["expect_rev"] = json!(1);
-        let result = ok(&mut e, q);
+        let result = ok(&mut e, q.clone());
+        q["id"] = json!(format!("wind-{name}"));
+        q["params"]["profile"]["version"] = json!(4);
+        q["params"]["wind"] = placement("lead")["params"]["wind"].clone();
+        let tournament = ok(&mut e, q.clone());
+        q["params"]["profile"]["version"] = json!(5);
+        let estimated = ok(&mut e, q.clone());
+        q["params"]["profile"]["version"] = json!(6);
+        let calibrated = ok(&mut e, q);
+        assert_eq!(estimated["evaluation"]["search"]["wind"]["remaining"], 1);
+        assert_eq!(tournament["evaluation"]["search"]["wind"]["remaining"], 1);
         assert_eq!(
             result["evaluation"]["search"]["inference"]["A"]["known_discards"],
             1
@@ -255,7 +269,7 @@ fn hidden_deals_and_replay_identifiers_cannot_affect_estimates() {
         ] {
             assert!(!result.to_string().contains(&format!("\"{hidden}\":")));
         }
-        results.push((initial, result));
+        results.push((initial, result, tournament, estimated, calibrated));
         // A 和 B 都需要相同的本人手牌。只更换 C 的一张和未摸牌。
         wall.swap(8, 54);
         wall[54..].reverse();
@@ -267,6 +281,7 @@ fn hidden_deals_and_replay_identifiers_cannot_affect_estimates() {
 fn only_observed_attributions_inform_each_opponents_prior() {
     let mut e = Engine::play();
     let mut q = example("inferred");
+    q["params"]["profile"]["version"] = json!(5);
     let full = ok(&mut e, q.clone());
     let signals = &full["search"]["inference"];
     assert!(signals.get("B").is_none());
@@ -280,6 +295,7 @@ fn only_observed_attributions_inform_each_opponents_prior() {
     q["params"]["profile"]["perception"] = json!({"discard_owner_memory":0,"meld_source_memory":0});
     let limited = ok(&mut e, q.clone());
     let signals = &limited["search"]["inference"];
+    assert_eq!(limited["search"]["opponents"]["A"]["opening_discards"], 0);
     assert_eq!(signals["A"]["known_discards"], 1);
     assert_eq!(signals["C"]["known_discards"], 0);
     assert_eq!(signals["C"]["qing_suit"], "b");
@@ -294,6 +310,10 @@ fn only_observed_attributions_inform_each_opponents_prior() {
     q["params"]["profile"]["perception"] = json!({"discard_order_memory":0});
     let unordered = ok(&mut e, q.clone());
     assert_eq!(unordered["search"]["inference"]["C"]["read_weight"], 2);
+    assert_eq!(
+        unordered["search"]["opponents"],
+        limited["search"]["opponents"]
+    );
     q["params"]["position"]["rivers"]["C"] = json!(["7t", "9w", "3z"]);
     assert_eq!(ok(&mut e, q), unordered);
 }
@@ -301,7 +321,7 @@ fn only_observed_attributions_inform_each_opponents_prior() {
 #[test]
 fn a_dealer_repeat_adds_one_shared_follow_up_deal_only_when_enabled() {
     let mut q = example("adaptive");
-    q["params"]["profile"] = json!({"level":4});
+    q["params"]["profile"] = json!({"level":4,"version":4});
     q["params"]["bot_seed"] = json!("2");
     let mut regular = create();
     let fixed = ok(&mut regular, q.clone());
@@ -352,4 +372,495 @@ fn a_dealer_repeat_adds_one_shared_follow_up_deal_only_when_enabled() {
         ok(&mut e, example("adaptive")),
         ok(&mut regular, example("adaptive"))
     );
+}
+
+fn placement(id: &str) -> Value {
+    request(include_str!("../examples/l4-placement.jsonl"), id)
+}
+
+#[test]
+fn placement_uses_score_gaps_and_rotations_but_keeps_net_samples_unchanged() {
+    let mut e = create();
+    let pick = |r: &Value| {
+        r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["probability"] == 1.)
+            .unwrap()["action"]
+            .clone()
+    };
+    let mut old = placement("lead");
+    old["params"]["profile"]["version"] = json!(3);
+    let baseline = ok(&mut e, old.clone());
+    old["params"].as_object_mut().unwrap().remove("wind");
+    assert_eq!(baseline, ok(&mut e, old.clone()));
+    assert!(baseline["search"].get("wind").is_none());
+    let north = json!({"type":"discard","tile":"4z"});
+    let keep = json!({"type":"dan_gang","tile":"6z","replace":false});
+    assert_eq!(pick(&baseline), north);
+
+    for (id, left, rank, changed) in [
+        ("early", 13, 1, false),
+        ("lead", 1, 1, true),
+        ("chase", 1, 4, false),
+    ] {
+        let q = placement(id);
+        let r = ok(&mut e, q.clone());
+        let context = &r["search"]["wind"];
+        assert_eq!(context["remaining"], left);
+        assert_eq!(context["rank"], rank);
+        assert_eq!(context["scores"], q["params"]["wind"]["scores"]);
+        assert_eq!(context["changed"], changed);
+        assert_eq!(context["net_choice"], north);
+        assert_eq!(&pick(&r), if changed { &keep } else { &north });
+        // 改变积分和赛程只影响名次评价，不得重抽暗手、改变净分估计或写入局面。
+        for (c, b) in r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(baseline["candidates"].as_array().unwrap())
+        {
+            let mut estimate = c["estimate"].clone();
+            let projection = estimate.as_object_mut().unwrap().remove("wind").unwrap();
+            assert_eq!(estimate, b["estimate"]);
+            assert_eq!(projection["finish_rate"], if left == 1 { 1. } else { 0. });
+            if changed && c["action"] == keep {
+                assert_eq!(projection["projected_rank"], 1.125);
+                assert_eq!(projection["first_rate"], 0.875);
+                assert_eq!(context["ci95"], json!([0.125, 0.75]));
+            }
+        }
+    }
+    let mut live = example("adaptive");
+    live["params"]["bot_seed"] = json!("15");
+    live["params"]["profile"] = json!({"level":4,"version":4});
+    live["params"]["wind"] = placement("lead")["params"]["wind"].clone();
+    let decision = ok(&mut e, live.clone());
+    // 新局采用第 5 版全求人规则，与上面的第 4 版旧牌例分别复算。
+    let current = ok(&mut e, placement("current-lead"));
+    let wind = &decision["evaluation"]["search"]["wind"];
+    assert_eq!(wind, &current["search"]["wind"]);
+    assert_eq!(wind["leader"], keep);
+    assert_eq!(wind["ci95"], json!([-0.25, 0.75]));
+    assert_eq!(wind["changed"], false);
+    assert_eq!(decision["action"], north);
+    live["params"].as_object_mut().unwrap().remove("wind");
+    let free = ok(&mut e, live);
+    assert_eq!(free["action"], north);
+    assert!(free["evaluation"]["search"].get("wind").is_none());
+}
+
+#[test]
+fn invalid_scorecards_are_rejected_and_a_truncated_search_keeps_l3() {
+    let mut e = Engine::study();
+    let mut q = placement("lead");
+    for wind in [
+        Value::Null,
+        json!([0, {}]),
+        json!({"rotations":0,"scores":{}}),
+        json!({"rotations":16,"scores":q["params"]["wind"]["scores"]}),
+        json!({"rotations":1,"scores":q["params"]["wind"]["scores"],"wall":[]}),
+    ] {
+        let mut invalid = q.clone();
+        invalid["params"]["wind"] = wind;
+        assert_eq!(e.request(invalid)["error"]["code"], "INVALID_PARAMS");
+    }
+    for score in [
+        json!({"num":159,"den":1}),
+        json!({"num":640,"den":4}),
+        json!({"num":160,"den":1,"hand":[]}),
+    ] {
+        let mut invalid = q.clone();
+        invalid["params"]["wind"]["scores"]["A"] = score;
+        assert_eq!(e.request(invalid)["error"]["code"], "INVALID_PARAMS");
+    }
+    q["params"]["profile"]["budget"] = json!({"max_steps":1});
+    let search = ok(&mut e, q)["search"].clone();
+    assert_eq!(search["fallback"], "step_limit");
+    assert!(search.get("wind").is_none());
+}
+
+#[test]
+fn last_dealer_repeating_twice_keeps_the_wind_open_in_the_projection() {
+    let mut q = placement("lead");
+    q["params"]["position"]["rules"]["dealer_continues"] = json!(true);
+    let r = ok(&mut Engine::study(), q);
+    assert_eq!(r["search"]["wind"]["remaining"], 1);
+    let rows = r["candidates"].as_array().unwrap();
+    assert_eq!(rows[0]["estimate"]["repeat"]["rate"], 0.5);
+    // 八组中四组连庄，其中一组再次连庄，仍有一个庄次待交。
+    assert_eq!(rows[0]["estimate"]["wind"]["finish_rate"], 0.875);
+    assert_eq!(rows[2]["estimate"]["wind"]["finish_rate"], 1.);
+}
+
+#[test]
+fn per_seat_models_use_only_opening_discards_and_preserve_the_shortlist_and_inference() {
+    let mut e = Engine::play();
+    let query = |id| request(include_str!("../examples/l4-opponents.jsonl"), id);
+    let old = ok(&mut e, query("unified"));
+    let new = ok(&mut e, query("estimated"));
+    assert_eq!(new, ok(&mut e, query("estimated")));
+    for key in [
+        "inference",
+        "simulations",
+        "baseline",
+        "complete_samples",
+        "candidates",
+    ] {
+        assert_eq!(old["search"][key], new["search"][key]);
+    }
+    assert_eq!(old["search"]["simulations"], 8);
+    assert!(old["search"].get("opponents").is_none());
+    let mix = &new["search"]["opponents"];
+    assert!(mix.get("B").is_none());
+    // 待决牌和被认领的牌能影响持牌推断，不能拿来伪造开局顺序。
+    assert_eq!(
+        mix["A"],
+        json!({"opening_discards":2,"basic":63,"shape":337,"adaptive":461})
+    );
+    assert_eq!(mix["C"]["opening_discards"], 3);
+    assert_eq!(mix["D"]["opening_discards"], 2);
+    assert_ne!(mix["D"], mix["A"]);
+    assert_ne!(
+        old["candidates"][0]["estimate"],
+        new["candidates"][0]["estimate"]
+    );
+    let recent = ok(&mut e, query("recent"));
+    for s in ["A", "C", "D"] {
+        assert_eq!(
+            recent["search"]["opponents"][s],
+            json!({"opening_discards":0,"basic":1,"shape":1,"adaptive":1})
+        );
+    }
+    let mut q = query("estimated");
+    q["params"]["actions"].as_array_mut().unwrap().reverse();
+    let reversed = ok(&mut e, q);
+    assert_eq!(reversed["search"]["opponents"], *mix);
+    for c in new["candidates"].as_array().unwrap() {
+        let other = reversed["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["action"] == c["action"])
+            .unwrap();
+        assert_eq!(c["estimate"], other["estimate"]);
+    }
+}
+
+#[test]
+fn opponent_levels_only_enter_the_study_reference_and_never_choose_the_hidden_hands() {
+    let mut e = Engine::study();
+    ok(&mut e, example("start"));
+    let mut q = example("adaptive");
+    q["params"]["profile"]["version"] = json!(4);
+    let unified = ok(&mut e, q.clone());
+    q["params"]["profile"]["version"] = json!(5);
+    let estimated = ok(&mut e, q.clone());
+    q["params"]["opponents"] =
+        json!([{"level":3},{"level":4},{"level":3,"perception":{"level":0}}]);
+    for method in ["ai.evaluate", "ai.decide"] {
+        q["method"] = json!(method);
+        let mut query = q.clone();
+        if method == "ai.evaluate" {
+            query["params"].as_object_mut().unwrap().remove("explain");
+        }
+        assert_eq!(e.request(query)["error"]["code"], "INVALID_PARAMS");
+    }
+    q["method"] = json!("arena.decide");
+    assert_eq!(create().request(q.clone())["error"]["code"], "FORBIDDEN");
+    let reference = ok(&mut e, q.clone());
+    // L3 和 L4 都使用攻防代理，忽略对手的感知配置，不递归。
+    assert_eq!(
+        reference["evaluation"]["search"],
+        unified["evaluation"]["search"]
+    );
+    assert_eq!(
+        reference["evaluation"]["candidates"],
+        unified["evaluation"]["candidates"]
+    );
+    q["params"]["opponents"] = json!([{"level":0},{"level":1},{"level":2}]);
+    let weak = ok(&mut e, q.clone());
+    assert_ne!(
+        reference["evaluation"]["candidates"],
+        weak["evaluation"]["candidates"]
+    );
+    assert!(weak["evaluation"]["search"].get("opponents").is_none());
+    q["params"]["profile"]["version"] = json!(4);
+    assert_eq!(e.request(q.clone())["error"]["code"], "INVALID_PARAMS");
+    q["params"]["profile"]["version"] = json!(5);
+    q["params"].as_object_mut().unwrap().remove("opponents");
+    assert_eq!(e.request(q.clone())["error"]["code"], "INVALID_PARAMS");
+    q["method"] = json!("ai.decide");
+    assert_eq!(ok(&mut e, q), estimated);
+}
+
+fn strength(id: &str) -> Value {
+    request(include_str!("../examples/l4-strength.jsonl"), id)
+}
+
+#[test]
+fn calibrated_rollouts_separate_level_estimates_from_the_actual_budget() {
+    let mut e = Engine::play();
+    let now = ok(&mut e, strength("current"));
+    let mut q = strength("history");
+    let previous = ok(&mut e, q.clone());
+    for field in ["inference", "simulations", "complete_samples", "baseline"] {
+        assert_eq!(now["search"][field], previous["search"][field]);
+    }
+    assert_eq!(now["search"]["simulations"], 16);
+    let mixes = &previous["search"]["opponents"];
+    assert!(mixes.get("B").is_none());
+    for s in ["A", "C", "D"] {
+        let m = &mixes[s];
+        assert_eq!(m["evidence"]["previous_hands"], 3);
+        assert_eq!(
+            ["basic", "shape", "adaptive"]
+                .map(|k| m[k].as_u64().unwrap())
+                .iter()
+                .sum::<u64>(),
+            8
+        );
+    }
+    let c = &mixes["C"];
+    assert_eq!(c["evidence"]["chi"], 1);
+    assert_eq!(c["evidence"]["peng"], 1);
+    assert_eq!(c["adaptive"], 4);
+    assert_eq!(now["search"]["opponents"]["C"]["adaptive"], 1);
+    assert_eq!(mixes["A"]["basic"], 7);
+    assert_eq!(mixes["D"]["shape"], 6);
+    assert!(previous["search"]["wind"].get("form").is_none());
+    q["params"]["wind"]["form"]["logits"][1] = json!([-96, 96]); // 本人的旧记录不参与对手预测
+    assert_eq!(ok(&mut e, q.clone()), previous);
+    q["params"]["actions"].as_array_mut().unwrap().reverse();
+    let reversed = ok(&mut e, q);
+    for row in previous["candidates"].as_array().unwrap() {
+        let other = reversed["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["action"] == row["action"])
+            .unwrap();
+        assert_eq!(row["estimate"], other["estimate"]);
+    }
+}
+
+#[test]
+fn short_memory_cannot_recover_the_history_or_the_start_of_the_river() {
+    let mut e = Engine::play();
+    for level in 0..4 {
+        let mut q = strength("limited");
+        q["params"]["profile"]["perception"] = json!({"level":level});
+        let r = ok(&mut e, q.clone());
+        let m = &r["search"]["opponents"]["C"];
+        assert_eq!(m["evidence"]["previous_hands"], 0);
+        assert_eq!(m["opening_discards"], 0);
+        assert_eq!(m["evidence"]["chi"], 1);
+        q["params"]["wind"].as_object_mut().unwrap().remove("form");
+        assert_eq!(ok(&mut e, q), r);
+    }
+    for version in [4, 5] {
+        let mut q = strength("history");
+        q["params"]["profile"]["version"] = json!(version);
+        let r = ok(&mut e, q.clone());
+        q["params"]["wind"].as_object_mut().unwrap().remove("form");
+        assert_eq!(ok(&mut e, q), r);
+    }
+    let mut q = strength("history");
+    q["params"]["profile"]["perception"] = json!({"discard_order_memory":0});
+    let r = ok(&mut e, q.clone());
+    q["params"]["position"]["rivers"]["C"] = json!(["7t", "9w", "3z"]);
+    assert_eq!(ok(&mut e, q), r);
+}
+
+#[test]
+fn invalid_behavior_history_and_actual_profiles_are_not_accepted() {
+    let mut e = Engine::play();
+    for (field, bad) in [
+        ("hands", json!(0)),
+        ("hands", json!(1000001)),
+        ("hands", json!(-1)),
+        ("logits", json!([[0, 97], [0, 0], [0, 0], [0, 0]])),
+        ("logits", json!([[0, 0]])),
+        ("actual_levels", json!([3, 1, 2, 3])),
+    ] {
+        let mut q = strength("history");
+        q["params"]["wind"]["form"][field] = bad;
+        assert_eq!(e.request(q)["error"]["code"], "INVALID_PARAMS");
+    }
+    let mut q = strength("history");
+    q["params"]["opponents"] = json!([{"level":1},{"level":2},{"level":3}]);
+    assert_eq!(e.request(q)["error"]["code"], "INVALID_PARAMS");
+}
+
+#[test]
+fn revisit_the_strong_table_disagreement_without_the_hidden_deal() {
+    let mut e = Engine::play();
+    let mut q = strength("strong-v6");
+    for (v, interval, choice) in [
+        (4, [-20., 350.], "9t"),
+        (5, [12.5, 352.5], "4w"),
+        (6, [125., 525.], "4w"),
+    ] {
+        q["params"]["profile"]["version"] = json!(v);
+        let r = ok(&mut e, q.clone());
+        assert_eq!(r["search"]["ci95"], json!(interval));
+        let chosen = r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["probability"] == 1.)
+            .unwrap();
+        assert_eq!(chosen["action"]["tile"], choice);
+    }
+}
+
+#[test]
+#[ignore = "对同一公开局面只改变采样种子，检查建议稳定性"]
+fn strong_table_seed_sensitivity() {
+    use std::collections::BTreeMap;
+    let mut e = Engine::play();
+    let mut q = strength("strong-v6");
+    for samples in [8, 32] {
+        for version in [4, 5, 6, 7] {
+            q["params"]["profile"] =
+                json!({"level":4,"version":version,"budget":{"samples":samples}});
+            let mut frequencies = BTreeMap::new();
+            for seed in 31001..=31032 {
+                q["params"]["bot_seed"] = json!(seed.to_string());
+                let r = ok(&mut e, q.clone());
+                let chosen = r["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["probability"] == 1.)
+                    .unwrap();
+                *frequencies.entry(chosen["action"].to_string()).or_insert(0) += 1;
+            }
+            println!("v{version} samples={samples} {frequencies:?}");
+        }
+    }
+}
+
+fn stability(id: &str) -> Value {
+    request(include_str!("../examples/l4-stability.jsonl"), id)
+}
+
+fn selected(r: &Value) -> &Value {
+    let rows = r["candidates"].as_array().unwrap();
+    let mut choices = rows.iter().filter(|c| c["probability"] == 1.);
+    let selected = &choices.next().unwrap()["action"];
+    assert!(choices.next().is_none());
+    selected
+}
+
+#[test]
+fn v7_stops_only_to_keep_l3_and_reports_the_lineups_it_actually_used() {
+    let mut e = Engine::study();
+    let r = ok(&mut e, stability("early-stop"));
+    let s = &r["search"];
+    assert_eq!(
+        s["stability"],
+        json!({"limit":8,"pilot_samples":4,"confirmation_samples":0,"net":null,"placement":null})
+    );
+    assert_eq!(s["simulations"], 8);
+    assert_eq!(s["complete_samples"], 4);
+    assert_eq!(selected(&r), &s["baseline"]);
+    assert_eq!(s["wind"]["changed"], false);
+    for mix in s["opponents"].as_object().unwrap().values() {
+        assert_eq!(mix["evidence"]["previous_hands"], 3);
+        assert_eq!(
+            ["basic", "shape", "adaptive"]
+                .map(|k| mix[k].as_u64().unwrap())
+                .iter()
+                .sum::<u64>(),
+            4
+        );
+    }
+    let mut q = strength("limited");
+    q["params"]["profile"]["version"] = json!(7);
+    let limited = ok(&mut e, q.clone());
+    q["params"]["wind"].as_object_mut().unwrap().remove("form");
+    assert_eq!(limited, ok(&mut e, q));
+}
+
+#[test]
+fn full_v7_batches_reuse_v6_estimates_even_when_the_final_choices_differ() {
+    let mut e = Engine::study();
+    for (id, reason) in [("confirmed", "confirmed"), ("disagree", "pilot_disagrees")] {
+        let mut q = stability(id);
+        let r = ok(&mut e, q.clone());
+        assert_eq!(ok(&mut e, q.clone()), r);
+        q["params"]["profile"]["version"] = json!(6);
+        let v6 = ok(&mut e, q);
+        assert!(v6["search"].get("stability").is_none());
+        assert_eq!(v6["search"]["opponents"], r["search"]["opponents"]);
+        assert_eq!(v6["search"]["ci95"], r["search"]["ci95"]);
+        assert_eq!(v6["search"]["evidence"], "positive_interval");
+        for (c, d) in r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(v6["candidates"].as_array().unwrap())
+        {
+            assert_eq!(c["estimate"], d["estimate"]);
+        }
+        let check = &r["search"]["stability"]["net"];
+        assert_eq!(check["outcome"], reason);
+        assert_eq!(check["strong_threats"], json!(["C"]));
+        assert_eq!(selected(&v6), &r["search"]["leader"]);
+        assert_eq!(
+            selected(&r),
+            &r["search"][if id == "confirmed" {
+                "leader"
+            } else {
+                "baseline"
+            }]
+        );
+    }
+}
+
+#[test]
+fn v7_rechecks_last_dealer_placement_including_repeat_income() {
+    let mut e = Engine::study();
+    let r = ok(&mut e, stability("last-dealer"));
+    let s = &r["search"];
+    assert_eq!(s["stability"]["placement"]["outcome"], "single_gain");
+    assert_eq!(s["wind"]["changed"], false);
+    assert_eq!(selected(&r), &s["wind"]["net_choice"]);
+    let mut q = stability("repeat");
+    let r = ok(&mut e, q.clone());
+    let s = &r["search"];
+    assert_eq!(s["stability"]["net"]["outcome"], "single_gain");
+    assert_eq!(s["stability"]["placement"]["outcome"], "confirmed");
+    assert_eq!(s["wind"]["changed"], true);
+    assert_eq!(selected(&r), &s["wind"]["leader"]);
+    assert_eq!(s["repeat_simulations"], 8);
+    q["params"]["profile"]["version"] = json!(6);
+    let v6 = ok(&mut e, q);
+    assert_eq!(s["repeat_simulations"], v6["search"]["repeat_simulations"]);
+    assert_eq!(s["mean_delta"], v6["search"]["mean_delta"]);
+    assert_eq!(s["wind"]["leader"], v6["search"]["wind"]["leader"]);
+}
+
+#[test]
+fn v7_handles_minimum_and_odd_budgets_and_never_ranks_truncated_groups() {
+    let mut e = Engine::study();
+    let mut q = stability("confirmed");
+    for n in [2, 3, 5, 9] {
+        q["params"]["profile"]["budget"] = json!({"samples":n});
+        let r = ok(&mut e, q.clone());
+        let s = &r["search"];
+        let check = &s["stability"];
+        assert_eq!(check["pilot_samples"], n / 2);
+        let used = s["complete_samples"].as_u64().unwrap();
+        assert!(used == n || (n >= 4 && used == n / 2));
+        assert_eq!(check["confirmation_samples"], used - n / 2);
+        assert_eq!(s["simulations"], 3 * used);
+    }
+    q["params"]["profile"]["budget"] = json!({"samples":8,"max_steps":1});
+    let r = ok(&mut e, q);
+    assert_eq!(r["search"]["fallback"], "step_limit");
+    assert!(r["search"].get("stability").is_none());
+    assert_eq!(selected(&r), &r["search"]["baseline"]);
 }

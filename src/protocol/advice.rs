@@ -19,18 +19,29 @@ pub(super) fn request(game: Option<&Game>, method: &str, args: &Value) -> Result
         return Err(invalid("profile 必须是策略配置对象"));
     }
     let profile: Profile = parse(&args["profile"])?;
+    let wind = args
+        .get("wind")
+        .map(|value| {
+            fields(value, &["rotations", "scores", "form"])?;
+            if let Some(form) = value.get("form") {
+                fields(form, &["hands", "logits"])?;
+            }
+            if let Some(scores) = value["scores"].as_object() {
+                for score in scores.values() {
+                    fields(score, &["num", "den"])?;
+                }
+            }
+            parse::<ai::WindContext>(value)
+        })
+        .transpose()?;
     let seed = string(args, "bot_seed")?;
-    let decide = method == "ai.decide";
+    let reference = method == "arena.decide";
+    let decide = method == "ai.decide" || reference;
     if !decide {
         tiles::validate_seed(seed)?;
         if args.get("position").is_some() {
-            return independent(args, profile);
+            return independent(args, profile, wind);
         }
-        fields(
-            args,
-            &["game_id", "expect_rev", "seat", "profile", "bot_seed"],
-        )?;
-    } else {
         fields(
             args,
             &[
@@ -39,9 +50,23 @@ pub(super) fn request(game: Option<&Game>, method: &str, args: &Value) -> Result
                 "seat",
                 "profile",
                 "bot_seed",
-                "explain",
+                "wind",
             ],
         )?;
+    } else {
+        let mut allowed = vec![
+            "game_id",
+            "expect_rev",
+            "seat",
+            "profile",
+            "bot_seed",
+            "explain",
+            "wind",
+        ];
+        if reference {
+            allowed.push("opponents");
+        }
+        fields(args, &allowed)?;
     }
     let id = string(args, "game_id")?;
     let g = game
@@ -49,7 +74,11 @@ pub(super) fn request(game: Option<&Game>, method: &str, args: &Value) -> Result
         .ok_or_else(|| error("GAME_NOT_FOUND", "没有找到该副牌"))?;
     g.check_rev(args)?;
     let seat: Seat = parse(&args["seat"])?;
-    let evaluation = g.evaluate(seat, profile, seed)?;
+    let evaluation = if reference {
+        arena::reference_evaluation(g, seat, profile, seed, wind, parse(&args["opponents"])?)?
+    } else {
+        g.evaluate(seat, profile, seed, wind)?
+    };
     if !decide {
         return Ok(report(&evaluation, "all"));
     }
@@ -122,11 +151,11 @@ pub(super) fn simulate(game: Option<&Game>, args: &Value) -> Result<Value> {
     ai::simulation::run(view, actions, parse(&Value::Object(config))?)
 }
 
-fn independent(args: &Value, profile: Profile) -> Result<Value> {
+fn independent(args: &Value, profile: Profile, wind: Option<ai::WindContext>) -> Result<Value> {
     fields(
         args,
         &[
-            "position", "actions", "profile", "bot_seed", "rev", "events",
+            "position", "actions", "profile", "bot_seed", "rev", "events", "wind",
         ],
     )?;
     let rev = args.get("rev").map(parse::<u64>).transpose()?.unwrap_or(0);
@@ -151,7 +180,7 @@ fn independent(args: &Value, profile: Profile) -> Result<Value> {
             "status":"unknown","missing":missing,"candidates":[]}),
         );
     }
-    let evaluation = profile.evaluate_seeded(
+    let evaluation = profile.evaluate_with_wind(
         &DecisionInput {
             seat,
             rev,
@@ -159,6 +188,7 @@ fn independent(args: &Value, profile: Profile) -> Result<Value> {
             legal_actions: &actions,
         },
         string(args, "bot_seed")?,
+        wind,
     )?;
     Ok(report(&evaluation, "subset"))
 }
@@ -180,7 +210,7 @@ fn check_events(p: &Position, seat: Seat, events: &Value, rev: Option<u64>) -> R
     }
     let result = validation::validate(
         &json!({
-            "position":{"ruleset":RULESET,"rules":p.rules,"replay_version":p.replay_version,"viewer":seat},
+            "position":{"ruleset":RULESET,"rules":p.rules.saved(),"replay_version":p.replay_version,"viewer":seat},
             "events":events,"checks":["order","claims","counts"]
         }),
         true,

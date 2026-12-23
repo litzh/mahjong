@@ -63,6 +63,7 @@ enum Call {
     AdviceL4 {
         id: String,
         at: u64,
+        version: Option<u32>,
     },
 }
 
@@ -143,12 +144,12 @@ impl Store {
                 }
                 return Ok(table.archive());
             }
-            Call::AdviceL4 { id, at } => {
+            Call::AdviceL4 { id, at, version } => {
                 let table = self.read(&id)?;
                 return if at == table.rev() {
-                    table.advice_l4()
+                    table.advice_l4_with_version(version)
                 } else {
-                    table.branch(id, at)?.advice_l4()
+                    table.branch(id, at)?.advice_l4_with_version(version)
                 };
             }
             Call::Analyze { id, at } => {

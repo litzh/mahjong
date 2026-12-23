@@ -2,7 +2,7 @@
 use crate::{
     ai::{
         heuristic::suit_signal,
-        perception::{DiscardCount, Memory, Perception},
+        perception::{Memory, Perception},
     },
     model::*,
     shanten::Counts,
@@ -16,6 +16,8 @@ use serde::Serialize;
 pub struct Signal {
     pub known_discards: usize,
     pub read_weight: u8,
+    #[serde(skip)]
+    pub ordered_discards: usize,
     pub open_melds: usize,
     pub qing_suit: Option<&'static str>,
     pub peng_peng: bool,
@@ -26,7 +28,7 @@ pub struct Signal {
 // 将牌河开头三张按字牌、幺九、将牌、其余中张分类。权重为 L2/L3 与
 // L1 舍牌频率比的近似半比特值。越往后越受手牌变化影响，停止累加。
 // 看不到开局顺序时，不能拿最近一张当作第一张，也不使用排序后的匿名牌。
-fn read_weight(ordered: &[Tile], from_start: bool) -> u8 {
+pub(in crate::ai) fn read_weight(ordered: &[Tile], from_start: bool) -> u8 {
     if !from_start {
         return 2;
     }
@@ -129,6 +131,7 @@ impl Prior {
             discard(pending.tile, true);
         }
 
+        signal.ordered_discards = ordered.len();
         signal.read_weight = weight_for(ordered);
         let weight = i16::from(signal.read_weight);
         let strength = (signal.known_discards + open_melds * 2).min(6) as i16;
@@ -225,9 +228,7 @@ pub(super) struct Inference {
 
 impl Inference {
     pub fn new(p: &Position, memory: Option<&Memory>, seat: Seat, perception: Perception) -> Self {
-        let from_start = perception.discard_count == DiscardCount::Exact
-            && perception.discard_owner_memory.is_none()
-            && perception.discard_order_memory.is_none();
+        let from_start = perception.remembers_opening();
         Self::with_weights(p, memory, seat, |river| read_weight(river, from_start))
     }
 

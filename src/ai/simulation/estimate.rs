@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::cmp::{Ordering, Reverse};
 
 // 与分牌、模拟玩家选牌及 Arena 的重采样流分离。低 32 位为起始样本编号。
-const BOOTSTRAP_STREAM: u64 = 0x424f_4f54_0000_0000;
+pub(super) const BOOTSTRAP_STREAM: u64 = 0x424f_4f54_0000_0000;
 
 #[derive(Serialize)]
 pub(super) struct Estimate {
@@ -35,6 +35,8 @@ pub struct Ranked {
     pub action: Action,
     total_net: Points,
     pub mean_net: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) wind: Option<super::placement::Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repeat: Option<Repeat>,
     pub ci95: Option<[f64; 2]>,
@@ -123,11 +125,7 @@ pub(super) fn summarize(
                 })
                 .collect();
             let repeats = complete.iter().map(|s| s.branches[index].repeat);
-            let values: Vec<_> = rows
-                .iter()
-                .zip(repeats.clone())
-                .map(|(r, x)| r.net.0 + x.map_or(0, |p| p.0))
-                .collect();
+            let values: Vec<_> = complete.iter().map(|s| s.branches[index].net()).collect();
             let total = values.iter().sum();
             let current = rows.iter().map(|r| r.net.0).sum::<i64>();
             let count = repeats.flatten().count();
@@ -179,6 +177,7 @@ pub(super) fn summarize(
             action: c.action.clone(),
             total_net: Points(c.total),
             repeat: c.repeat,
+            wind: None,
             mean_net: stats::mean(c.total, n).unwrap(),
             ci95: stats::ci95(c.sums, n),
             breakdown: stats::breakdown(&c.rows),

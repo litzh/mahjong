@@ -105,6 +105,13 @@ fn arm(groups: &[Group], select: fn(&super::Pair) -> &Arm) -> Value {
             .map(|(_, _, r)| r.target_decisions)
             .sum::<usize>()
     );
+    let mut reviews = super::runner::Reviews::default();
+    for (_, _, round) in &rows {
+        reviews.add(&round.search.stability);
+    }
+    if !reviews.empty() {
+        result["stability"] = json!(reviews);
+    }
     let mut ranks = [0usize; 4];
     let mut sole = 0;
     for p in groups.iter().flat_map(|g| &g.pairs) {
@@ -133,6 +140,8 @@ fn arm(groups: &[Group], select: fn(&super::Pair) -> &Arm) -> Value {
             }
         }
         result["wind"] = json!({"matches":matches,"ranks":ranks,
+            "placement_evaluations":rows.iter().map(|(_,_,r)|r.search.placement_evaluations).sum::<usize>(),
+            "placement_changes":rows.iter().map(|(_,_,r)|r.search.placement_changes).sum::<usize>(),
             "first_rate":ranks[0] as f64/matches as f64,"sole_first":sole,
             "mean_rank":ranks.iter().enumerate().map(|(i,n)|(i+1)*n).sum::<usize>() as f64/matches as f64,
             "mean_net":mean(rows.iter().map(|(_,_,r)|r.result.net.0).sum(),matches),
@@ -146,6 +155,9 @@ fn arm(groups: &[Group], select: fn(&super::Pair) -> &Arm) -> Value {
 const BOOTSTRAP_STREAM: u64 = u64::MAX - 3;
 // 每次抽整组的四个差值之和，固定专用流，绝不把同一副牌墙的八场当作独立观测。
 fn paired(totals: &[i64], seed: &str, complete: bool) -> Result<Value> {
+    paired_units(totals, seed, complete, 6.)
+}
+fn paired_units(totals: &[i64], seed: &str, complete: bool, scale: f64) -> Result<Value> {
     let n = totals.len();
     let mut sums = Vec::new();
     if complete && n >= 2 {
@@ -154,11 +166,10 @@ fn paired(totals: &[i64], seed: &str, complete: bool) -> Result<Value> {
         })?;
     }
     let resamples = sums.len();
-    let interval = stats::ci95(sums, 4 * n);
-    Ok(
-        json!({"unit":"wall_seed","samples":n,"mean_delta":mean(totals.iter().sum(),4*n),
-        "ci95":interval,"resamples":resamples,"evidence":stats::evidence(interval)}),
-    )
+    let interval = stats::scaled_ci95(sums, 4 * n, scale);
+    let delta = (n > 0).then(|| totals.iter().sum::<i64>() as f64 / (4 * n) as f64 / scale);
+    Ok(json!({"unit":"wall_seed","samples":n,"mean_delta":delta,
+        "ci95":interval,"resamples":resamples,"evidence":stats::evidence(interval)}))
 }
 
 pub(super) fn summarize(groups: &[Group], seed: &str, failures: &[Value]) -> Result<Value> {
@@ -166,6 +177,33 @@ pub(super) fn summarize(groups: &[Group], seed: &str, failures: &[Value]) -> Res
         .iter()
         .map(|g| g.pairs.iter().map(|p| p.delta.0).sum())
         .collect();
+    let mut comparison = paired(&totals, seed, failures.is_empty())?;
+    if groups
+        .first()
+        .is_some_and(|g| matches!(g.pairs[0].candidate, Arm::Wind { .. }))
+    {
+        // 名次越小越好。和净分比较使用同一批整组样本，正值均为候选占优。
+        let gains: Vec<i64> = groups
+            .iter()
+            .map(|g| {
+                g.pairs
+                    .iter()
+                    .map(|p| {
+                        let (Arm::Wind { rank: a, .. }, Arm::Wind { rank: b, .. }) =
+                            (&p.candidate, &p.baseline)
+                        else {
+                            unreachable!("同一批评测使用相同赛制")
+                        };
+                        *b as i64 - *a as i64
+                    })
+                    .sum()
+            })
+            .collect();
+        let ranks = paired_units(&gains, seed, failures.is_empty(), 1.)?;
+        comparison["mean_rank_gain"] = ranks["mean_delta"].clone();
+        comparison["rank_ci95"] = ranks["ci95"].clone();
+        comparison["rank_evidence"] = ranks["evidence"].clone();
+    }
     let pairs = groups.iter().flat_map(|g| &g.pairs);
     let rounds = pairs
         .clone()
@@ -184,7 +222,7 @@ pub(super) fn summarize(groups: &[Group], seed: &str, failures: &[Value]) -> Res
     Ok(json!({
         "completed_seeds":groups.len(),"games":games,"pairs":groups.len()*4,
         "candidate":arm(groups,|p|&p.candidate),"baseline":arm(groups,|p|&p.baseline),
-        "paired":paired(&totals,seed,failures.is_empty())?,
+        "paired":comparison,
         "quality":{"failed_seeds":failures.len(),"decisions":decisions,"verified_replays":games,
             "diverging_pairs":pairs.filter(|p|p.first_difference.is_some()).count(),
             "illegal_actions":failed("ILLEGAL_ACTION"),"unfinished":failed("UNFINISHED"),
@@ -199,6 +237,9 @@ mod tests {
     #[test]
     fn bootstrap_samples_whole_seeds_and_withholds_incomplete_intervals() {
         // 每组四个座位合计 240 个六分之一分，折合每副 10 分。
+        let ranks = paired_units(&[4, 4], "991", true, 1.).unwrap();
+        assert_eq!(ranks["mean_delta"], 1.);
+        assert_eq!(ranks["ci95"], json!([1., 1.]));
         let positive = paired(&[240, 240], "991", true).unwrap();
         assert_eq!(positive["mean_delta"], 10.);
         assert_eq!(positive["ci95"], json!([10., 10.]));

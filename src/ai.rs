@@ -4,6 +4,7 @@ mod heuristic;
 pub mod perception;
 mod sampling;
 pub(crate) mod simulation;
+pub use crate::competition::WindContext;
 #[cfg(feature = "web")]
 pub(crate) use heuristic::overview;
 pub use heuristic::{Facts, Term};
@@ -30,10 +31,18 @@ pub enum Strategy {
 }
 
 impl Strategy {
-    fn current_version(self) -> u32 {
+    fn latest_version(self) -> u32 {
         match self {
-            Self::MonteCarlo => 3,
+            Self::MonteCarlo => 7,
             _ => 1,
+        }
+    }
+
+    // 分家模拟在强手桌的收益仍待验证，未显式选用时保留既有策略。
+    fn default_version(self) -> u32 {
+        match self {
+            Self::MonteCarlo => 4,
+            _ => self.latest_version(),
         }
     }
 
@@ -104,8 +113,8 @@ impl TryFrom<Preset> for Profile {
             }
             budget.validate()?;
         }
-        let version = p.version.unwrap_or_else(|| strategy.current_version());
-        if !(1..=strategy.current_version()).contains(&version)
+        let version = p.version.unwrap_or_else(|| strategy.default_version());
+        if !(1..=strategy.latest_version()).contains(&version)
             || p.style != "balanced"
             || p.strategy.is_some_and(|s| s != strategy.algorithm())
         {
@@ -263,7 +272,7 @@ impl Profile {
     pub fn new(strategy: Strategy) -> Self {
         Self {
             strategy,
-            version: strategy.current_version(),
+            version: strategy.default_version(),
             perception: Perception::FULL,
             budget: Budget::default(),
         }
@@ -301,7 +310,30 @@ impl Profile {
 
     /// L4 从机器人种子派生独立的采样流。其余策略只在 select 时使用种子。
     pub fn evaluate_seeded(self, input: &DecisionInput<'_>, bot_seed: &str) -> Result<Evaluation> {
-        if !(1..=self.strategy.current_version()).contains(&self.version) {
+        self.evaluate_with_wind(input, bot_seed, None)
+    }
+
+    /// 一风赛传入决策时的公开积分，其他对局传 None。旧版策略保持原行为。
+    pub fn evaluate_with_wind(
+        self,
+        input: &DecisionInput<'_>,
+        bot_seed: &str,
+        wind: Option<WindContext>,
+    ) -> Result<Evaluation> {
+        self.evaluate_inner(input, bot_seed, wind, None)
+    }
+
+    pub(crate) fn evaluate_inner(
+        self,
+        input: &DecisionInput<'_>,
+        bot_seed: &str,
+        wind: Option<WindContext>,
+        reference: Option<[Strategy; 3]>,
+    ) -> Result<Evaluation> {
+        if reference.is_some() && (self.strategy != Strategy::MonteCarlo || self.version != 5) {
+            return Err(invalid("已知对手等级仅用于 L4 v5 离线对照"));
+        }
+        if !(1..=self.strategy.latest_version()).contains(&self.version) {
             return Err(invalid("不支持的策略版本"));
         }
         if input.position.seat() != Some(input.seat) {
@@ -324,6 +356,8 @@ impl Profile {
                     &mut candidates,
                     input.rev,
                     bot_seed,
+                    wind.filter(|_| self.version >= 4),
+                    reference,
                 )?;
             }
             Strategy::Heuristic | Strategy::Intermediate => heuristic::evaluate(

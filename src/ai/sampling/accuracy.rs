@@ -103,7 +103,7 @@ fn compare_sampled_hands() {
                         positions += 1;
                         threshold -= 20;
                     }
-                    g.evaluate(s, Profile::new(strategy), "4017")?
+                    g.evaluate(s, Profile::new(strategy), "4017", None)?
                         .select("4017")
                         .map(Option::unwrap)
                 })

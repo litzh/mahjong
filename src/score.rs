@@ -302,8 +302,9 @@ pub(crate) fn judge(
     if shapes.legal.is_empty() {
         return no("INVALID_PAIR");
     }
-    // W18 抢杠仅在加杠者一笔计点炮，仍豁免过水、见字和。旧谱保留原自摸计法。
-    let legacy_rob = src.kind == Origin::QiangGang && p.replay_version == Some(1);
+    // 抢杠始终豁免过水、见字和，计番方式只影响加番与全求人资格。
+    let zi_mo = p.rules.adds_zi_mo(src.kind)
+        || (src.kind == Origin::QiangGang && p.replay_version == Some(1));
     let discard = src.kind == Origin::DianPao;
     if discard && shapes.peng_peng_all_wait && p.rules.limits_all_wait(p.openings(w)) {
         return no("PENG_PENG_HU_SELF_DRAW_ONLY");
@@ -322,6 +323,9 @@ pub(crate) fn judge(
             Origin::HaiDi => patterns.push("hai_di"),
             _ => (),
         }
+        if p.rules.quan_qiu_ren_da_hu && p.quan_qiu_ren(w, src.kind) {
+            patterns.push("quan_qiu_ren");
+        }
         let small = patterns.is_empty();
         if small && shapes.lai_count > 1 {
             continue;
@@ -333,7 +337,7 @@ pub(crate) fn judge(
                 own.add(name, if i == 0 { 3 } else { 1 })
             }
         }
-        if p.rules.adds_zi_mo(src.kind) || legacy_rob {
+        if zi_mo {
             own.add("zi_mo", 1)
         }
         if shape.hard {
@@ -361,7 +365,7 @@ pub(crate) fn judge(
         for s in w.others() {
             let mut f = own.clone();
             f.fixed(p, s, small);
-            if src.from == Some(s) && !legacy_rob {
+            if src.from == Some(s) && !zi_mo {
                 f.add("dian_pao", 1)
             }
             let known = p.complete("singles", w)
@@ -446,7 +450,7 @@ pub(crate) fn judge(
                 if src.kind == Origin::QiangGang {
                     charge(s, "cheng_bao", "qiang_gang")
                 }
-                if p.groups(w).len() == 4 && src.kind != Origin::QiangGang {
+                if p.check_quan_qiu_ren_liability(w, src.kind, tile) {
                     if let Some(ev) = evidence {
                         if !p.rules.all_jiang(p.mapping().unwrap(), &ev.hands[&s], tile) {
                             charge(s, "cheng_bao", "quan_qiu_ren")

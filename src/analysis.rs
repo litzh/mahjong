@@ -235,7 +235,7 @@ pub(crate) fn run(method: &str, args: &Value) -> Result<Value> {
         if let Some(events) = args.get("events") {
             // 事件截至当前局面。以片段起点为基准，不能在终点局面上重复累加。
             let checked = validation::validate(
-                &json!({"position":{"ruleset":RULESET,"rules":p.rules,"replay_version":p.replay_version,"viewer":s},"events":events}),
+                &json!({"position":{"ruleset":RULESET,"rules":p.rules.saved(),"replay_version":p.replay_version,"viewer":s},"events":events}),
                 true,
             )?;
             if checked["checks"]

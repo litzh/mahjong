@@ -241,7 +241,11 @@ pub struct Position {
     // 旧谱的局面交给独立分析时仍须按原版计番。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_version: Option<u8>,
-    #[serde(default, deserialize_with = "Rules::read_object")]
+    #[serde(
+        default,
+        deserialize_with = "Rules::read_position",
+        serialize_with = "Rules::write_position"
+    )]
     pub rules: Rules,
     pub viewer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -345,6 +349,26 @@ impl Position {
         }
         (pi, total)
     }
+    // 已成牌时四组明开必定为单钓。暗杠占面子，不计开口。
+    pub(crate) fn quan_qiu_ren(&self, winner: Seat, origin: Origin) -> bool {
+        if self.rules.legacy_exemption.is_some() {
+            return origin == Origin::DianPao && self.groups(winner).len() == 4;
+        }
+        (origin == Origin::DianPao
+            || (origin == Origin::QiangGang && !self.rules.adds_zi_mo(origin)))
+            && self.openings(winner) == 4
+    }
+
+    pub(crate) fn check_quan_qiu_ren_liability(
+        &self,
+        winner: Seat,
+        origin: Origin,
+        discard: Tile,
+    ) -> bool {
+        (self.rules.legacy_exemption.is_some() || discard.is_jiang())
+            && self.quan_qiu_ren(winner, origin)
+    }
+
     pub fn openings(&self, s: Seat) -> usize {
         self.groups(s).iter().filter(|m| m.open()).count()
     }

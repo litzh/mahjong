@@ -64,13 +64,20 @@ impl Side {
         if !cfg.match_mode.free() {
             id.push_str(&format!("-{n}"));
         }
-        let (round, hand, record) =
-            runner::play(cfg, id, &self.deal, target, self.name, self.profile, times).map_err(
-                |err| {
-                    json!({"wall_seed":cfg.wall_seeds[index],"dealer":self.deal.dealer,
+        let opening = (!cfg.match_mode.free()).then(|| self.state.context());
+        let (round, hand, record) = runner::play(
+            cfg,
+            id,
+            &self.deal,
+            (target, self.profile),
+            self.name,
+            opening,
+            times,
+        )
+        .map_err(|err| {
+            json!({"wall_seed":cfg.wall_seeds[index],"dealer":self.deal.dealer,
                 "target":target,"arm":self.name,"hand":n,"failure":err})
-                },
-            )?;
+        })?;
         if !cfg.match_mode.free() {
             self.state.record(cfg.rules, &hand)?;
             self.deal = self.deal.next(cfg.rules, &hand)?;
@@ -122,12 +129,17 @@ pub(super) fn play_pair(
     let mut first = None;
     let mut records = BTreeMap::new();
     loop {
+        let opening = left.state.context();
         let a = left.play(cfg, index, target, times)?;
         let b = right.play(cfg, index, target, times)?;
         if a.is_none() && b.is_none() {
             break;
         }
-        if cfg.candidate == cfg.baseline && a != b {
+        if !cfg.known_levels
+            && !cfg.baseline_current_hand_only
+            && cfg.candidate == cfg.baseline
+            && a != b
+        {
             return Err(
                 json!({"wall_seed":wall_seed,"dealer":dealer,"target":target,
                 "failure":{"code":"SELF_MISMATCH","hand":left.rounds.len(),"candidate":a,"baseline":b}}),
@@ -142,6 +154,16 @@ pub(super) fn play_pair(
             if let Some(deal) = &left.rounds.last().unwrap().deal {
                 diff["hand"] = json!(left.rounds.len());
                 diff["bot_seed"] = json!(deal.bot_seed);
+                // 复算首次分歧需使用该步之前的公开积分，不能混入本副后续结算。
+                let prefix = crate::game::Game::load(&json!({
+                    "game_id":"prefix","record":l,"until_rev":diff["rev"]
+                }))?;
+                let mut context = prefix.wind_context(opening)?;
+                diff["wind"] = json!(context);
+                if cfg.baseline_current_hand_only {
+                    context.form = None;
+                    diff["baseline_wind"] = json!(context);
+                }
             }
             first = Some(diff);
             save = true;

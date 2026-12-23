@@ -30,7 +30,7 @@ import {
 import { CompetitionSummary, Scorecard } from './Competition'
 import { Mascot, Tile } from './Art'
 
-import { RuleButton, RuleSettings } from './Rules'
+import { RuleButton, RuleSettings, newRules } from './Rules'
 import { PerceptionSettings } from './Perception'
 
 export type ModalKind = 'rules' | 'new' | 'files' | 'result' | 'standings' | null
@@ -42,7 +42,7 @@ const descriptions: Record<Policy, string> = {
   basic: '补皮留癞，兼顾推金与下雨。',
   heuristic: '比较向听和进张，考虑开口与补牌。',
   intermediate: '比较做牌收益，防点炮和承包。',
-  monte_carlo: '模拟多种出法，比较终局净分。',
+  monte_carlo: '模拟多种出法，比较净分与名次。',
 }
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -73,7 +73,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
   const [cfg, set] = useState({
     ...defaults,
     ...t.session.config,
-    rules: t.position.rules,
+    rules: newRules(t),
     seed: '',
     bot_seed: '',
   })
@@ -91,7 +91,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       const p = t.session.players[s]
       return [s, p.type === 'ai' && p.budget
         ? { version: p.version, budget: p.budget }
-        : { version: 3, budget: { samples: 8, candidates: 3, max_steps: 256 } }]
+        : { version: 4, budget: { samples: 8, candidates: 3, max_steps: 256 } }]
     })) as BySeat<Simulation>,
   )
   const [policies, setPolicies] = useState<BySeat<Policy>>(() =>
@@ -186,7 +186,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       )}
       {bots.some((s) => policies[s] === 'monte_carlo') && (
         <div className="l4-budget">
-          <h3>模拟打法与组数 <small>持牌推断根据弃牌和副露分牌，后续用牌形攻防。组数越多耗时越长。</small></h3>
+          <h3>模拟打法与组数 <small>「比赛名次」为默认打法。分家模拟 v5 依据本副弃牌，v6 还参考副露和本风历史。v7 在 v6 基础上分批复核，组数为上限。v5 至 v7 均为实验选项。</small></h3>
           <div className="bot-seats">
             {bots.filter((s) => policies[s] === 'monte_carlo').map((s) => {
               const { version, budget } = simulations[s]
@@ -198,7 +198,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                     value={version}
                     onChange={(e) => setSimulations({ ...simulations, [s]: { version: Number(e.target.value), budget } })}
                   >
-                    {([3, 2, 1] as const).map((n) => <option key={n} value={n}>{rolloutNames[n]}</option>)}
+                    {([7, 6, 5, 4, 3, 2, 1] as const).map((n) => <option key={n} value={n}>{n === 4 ? '比赛名次' : rolloutNames[n]}</option>)}
                   </select>
                   <select
                     aria-label={wind(s) + '家模拟组数'}
@@ -207,7 +207,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                   >
                     {[...new Set([4, 8, 16, 32, budget.samples])].sort((a, b) => a - b)
                       .filter((n) => n * budget.max_steps * budget.candidates <= 32768)
-                      .map((n) => <option key={n} value={n}>{n} 组</option>)}
+                      .map((n) => <option key={n} value={n}>{version === 7 && '最多 '}{n} 组</option>)}
                   </select>
                 </div>
               )
@@ -395,7 +395,7 @@ function Liabilities({ items }: { items: Entry['liability'] }) {
       l.reason === 'xia_yu' ? '未下雨陪包' : names[l.reason] + (l.kind === 'pei_bao' ? '陪包' : '承包')
     )
     if (!reasons.length) return null
-    return <p key={s}>{wind(s)}家 · {reasons.join('、')}</p>
+    return <p key={s}>{wind(s)}家 · {reasons.join('、')}{reasons.length > 1 && '（合计一份）'}</p>
   })
 }
 export function Settlement({

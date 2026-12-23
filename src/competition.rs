@@ -10,6 +10,78 @@ use std::cmp::Reverse;
 
 pub(crate) const WIND: usize = SEATS.len() * 4;
 
+/// 按 A、B、C、D 记录此前已结束各副的公开行为倾向。与座位绑定，不随庄位轮转。
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Form {
+    pub hands: u32,
+    pub logits: [[i8; 2]; 4],
+}
+
+impl Form {
+    pub(crate) fn observe(&mut self, reading: [[i8; 2]; 4]) {
+        // 越早的记录越轻，避免长期锁定。当前副始终单独计算一次。
+        for (past, row) in self.logits.iter_mut().zip(reading) {
+            for (total, x) in past.iter_mut().zip(row) {
+                *total = ((3 * (i16::from(*total) + i16::from(x))) / 4).clamp(-96, 96) as i8;
+            }
+        }
+        self.hands += 1;
+    }
+}
+
+/// 决策时公开的积分榜。包含本副已结算的七皮、十杠，不含未来结算。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(try_from = "Scoreboard", into = "Scoreboard")]
+pub struct WindContext {
+    pub(crate) rotations: usize,
+    pub(crate) balance: [i64; 4],
+    pub(crate) form: Option<Form>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scoreboard {
+    rotations: usize,
+    scores: Seats<Points>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    form: Option<Form>,
+}
+impl TryFrom<Scoreboard> for WindContext {
+    type Error = &'static str;
+    fn try_from(data: Scoreboard) -> std::result::Result<Self, Self::Error> {
+        if data.rotations >= WIND || data.scores.len() != SEATS.len() {
+            return Err("一风须有四家积分，已交庄次数须在 0 至 15 之间");
+        }
+        if data.form.is_some_and(|f| {
+            !(1..=1_000_000).contains(&f.hands)
+                || f.logits.iter().flatten().any(|v| v.unsigned_abs() > 96)
+        }) {
+            return Err("跨副行为记录的副数或权重越界");
+        }
+        let balance = SEATS.map(|s| data.scores[&s].0);
+        if balance.iter().any(|x| x.unsigned_abs() > 1_000_000_000_000)
+            || balance.iter().sum::<i64>() != 0
+        {
+            return Err("一风积分越界或不守恒");
+        }
+        Ok(Self {
+            rotations: data.rotations,
+            form: data.form,
+            balance,
+        })
+    }
+}
+impl From<WindContext> for Scoreboard {
+    fn from(ctx: WindContext) -> Self {
+        Self {
+            rotations: ctx.rotations,
+            form: ctx.form,
+            scores: per_seat(|s| Points(ctx.balance[s.index()])),
+        }
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchMode {
@@ -51,6 +123,8 @@ pub(crate) struct Hand {
     pub winner: Option<Seat>,
     pub jin_ding: bool,
     pub delta: Seats<Points>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<[[i8; 2]; 4]>,
 }
 impl Hand {
     pub fn new(dealer: Seat, outcome: &Outcome) -> Self {
@@ -59,6 +133,7 @@ impl Hand {
             winner: outcome.winner,
             jin_ding: outcome.target.jin_ding,
             delta: outcome.delta.clone(),
+            reading: None,
         }
     }
     fn gold(&self) -> Option<Seat> {
@@ -73,12 +148,19 @@ pub(crate) struct Standing {
     pub net: Points,
 }
 
+pub(crate) fn rank(scores: [i64; 4], seat: Seat) -> usize {
+    1 + scores
+        .iter()
+        .filter(|&&score| score > scores[seat.index()])
+        .count()
+}
+
 pub(crate) fn standings(balance: [i64; 4]) -> Vec<Standing> {
     let mut rows: Vec<_> = SEATS
         .into_iter()
         .map(|seat| {
             let units = balance[seat.index()];
-            let rank = 1 + balance.iter().filter(|&&v| v > units).count();
+            let rank = rank(balance, seat);
             Standing {
                 seat,
                 rank,
@@ -93,6 +175,7 @@ pub(crate) fn standings(balance: [i64; 4]) -> Vec<Standing> {
 #[derive(Default)]
 pub(crate) struct Progress {
     pub rotations: usize,
+    form: Form,
     pub repeats: usize,
     pub balance: [i64; 4],
     pub dealer: Option<Seat>,
@@ -100,6 +183,14 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    pub fn context(&self) -> WindContext {
+        WindContext {
+            rotations: self.rotations,
+            form: (self.form.hands > 0).then_some(self.form),
+            balance: self.balance,
+        }
+    }
+
     pub fn finished(&self) -> bool {
         self.rotations == WIND
     }
@@ -113,6 +204,12 @@ impl Progress {
             || (h.winner.is_none() && h.jin_ding)
         {
             return Err(invalid("一风比赛的庄位或结算记录不正确"));
+        }
+        if let Some(r) = h.reading {
+            if r.iter().flatten().any(|x| x.unsigned_abs() > 64) {
+                return Err(invalid("跨副行为记录超出范围"));
+            }
+            self.form.observe(r);
         }
         for s in SEATS {
             self.balance[s.index()] += h.delta[&s].0;
@@ -145,6 +242,7 @@ mod tests {
         let mut h = Hand {
             dealer: B,
             winner: None,
+            reading: None,
             jin_ding: false,
             delta: per_seat(|_| Points(0)),
         };

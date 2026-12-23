@@ -24,6 +24,26 @@ const groups = [
       ['Q01', 'gang_shang_hua_zi_mo', '杠上花', '杠后补牌和牌时，是否另计自摸。', ziMo],
       ['Q02', 'hai_di_zi_mo', '海底', '海底和牌时，是否另计自摸。', ziMo],
       [
+        'Q03',
+        'qiang_gang_fan',
+        '抢杠计番',
+        '按点炮时仅加杠者加 1 番，可叠加全求人。按自摸时三家各加 1 番，不算全求人。两种都由加杠者承包。',
+        [
+          ['dian_pao', '按点炮计'],
+          ['zi_mo', '按自摸计'],
+        ],
+      ],
+      [
+        'Q32',
+        'quan_qiu_ren_da_hu',
+        '全求人点炮',
+        '四组明开单钓，暗杠不算。首个番种计 3 番，叠加其他番种时加 1 番。关闭后仍检查承包。',
+        [
+          [true, '计入大和'],
+          [false, '不计番种'],
+        ],
+      ],
+      [
         'Q13',
         'lai_allow_over_four',
         '癞子代牌上限',
@@ -127,18 +147,6 @@ const groups = [
     '承包与下雨',
     [
       [
-        'Q33',
-        'quan_qiu_ren_exemption',
-        '全求人点炮豁免',
-        '检查点炮者的二五八将。癞子不能作为将牌豁免。',
-        [
-          ['remaining', '仅剩余手牌'],
-          ['include_discard', '含点炮张'],
-          ['remaining_allow_pi', '剩余手牌，认可将皮'],
-          ['include_discard_allow_pi', '含点炮张，认可将皮'],
-        ],
-      ],
-      [
         'Q37',
         'xia_yu_tiles',
         '下雨的有效牌',
@@ -205,9 +213,15 @@ const groups = [
 type RuleField = (typeof groups)[number][1][number]
 export type Rules = { [F in RuleField as F[1]]: F[4][number][0] }
 
+// 从旧牌谱另开新局时只继承仍有效的选项。
+export function newRules(t: Table): Rules {
+  const keys = Object.keys(t.default_rules) as (keyof Rules)[]
+  return Object.fromEntries(keys.map(k => [k, t.position.rules[k] ?? t.default_rules[k]])) as Rules
+}
+
 export function changes(t: Table, rules: Rules = t.position.rules) {
   return groups.reduce(
-    (n, [, fields]) => n + fields.filter(([, key]) => rules[key] !== t.default_rules[key]).length,
+    (n, [, fields]) => n + fields.filter(([, key]) => key in rules && rules[key] !== t.default_rules[key]).length,
     0,
   )
 }
@@ -225,7 +239,8 @@ export function RuleButton({ t, rules, edit }: { t: Table; rules: Rules; edit: (
 type Props = { t: Table; rules: Rules; onChange?: (rules: Rules) => void; done?: () => void }
 export function RuleSettings({ t, rules, onChange, done }: Props) {
   const count = changes(t, rules)
-  const legacy = !onChange && (t.position.replay_version ?? 3) < 3
+  const legacy = !onChange && (t.position.replay_version ?? 5) < 5
+  const oldMode = (rules as Rules & { quan_qiu_ren_exemption?: string }).quan_qiu_ren_exemption
   return (
     <div className="rule-settings">
       <div className="row">
@@ -240,15 +255,17 @@ export function RuleSettings({ t, rules, onChange, done }: Props) {
       </div>
       <p>
         {legacy
-          ? '旧谱按原规则重放，沿用旧版代牌、下雨、推金和途中结算。' +
-            (t.position.replay_version === 1 ? '抢杠三笔各加自摸 1 番。' : '')
-          : '抢杠按大和，三家须各满 6 番。仅加杠者一笔加点炮 1 番，由加杠者承包。'}
+          ? '旧谱沿用原规则。抢杠按' + (t.position.replay_version === 1 ? '自摸' : '点炮') +
+            '计番。全求人只查承包，按' + (oldMode?.startsWith('include') ? '含点炮张的手牌' : '剩余手牌') +
+            '检查全将，' + (oldMode?.endsWith('allow_pi') ? '认可' : '不认可') + '二五八皮子。'
+          : '全求人仅在打出或按点炮计的加杠牌为二五八时检查承包。出牌或加杠前手里全是普通二五八可豁免全求人，抢杠承包仍有效。'}
       </p>
       <div className="rule-list">
         {groups.map(([title, fields]) => (
           <section key={title}>
             <h3>{title}</h3>
             {fields.map(([id, key, label, hint, options]) => {
+              if (!(key in rules)) return null
               const current = rules[key]
               const modified = current !== t.default_rules[key]
               return (

@@ -41,6 +41,12 @@ pub struct Perception {
 }
 
 impl Perception {
+    pub(super) fn remembers_opening(self) -> bool {
+        self.discard_count == DiscardCount::Exact
+            && self.discard_owner_memory.is_none()
+            && self.discard_order_memory.is_none()
+    }
+
     const fn preset(history: u8, sources: u8, count: DiscardCount, wall: Wall) -> Self {
         Self {
             discard_owner_memory: Some(history),

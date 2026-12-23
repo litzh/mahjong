@@ -15,6 +15,8 @@ use crate::{
 };
 use inference::Inference;
 pub use inference::Signal;
+#[cfg(test)]
+pub(in crate::ai) use inference::read_weight;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

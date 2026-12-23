@@ -130,7 +130,12 @@ impl Engine {
         if !self.study
             && matches!(
                 method,
-                "replay.load" | "case.list" | "case.run" | "arena.run" | "ai.simulate"
+                "replay.load"
+                    | "case.list"
+                    | "case.run"
+                    | "arena.run"
+                    | "arena.decide"
+                    | "ai.simulate"
             )
         {
             return Err(denied());
@@ -155,7 +160,9 @@ impl Engine {
                 self.game = Some(g);
                 Ok(summary)
             }
-            "ai.decide" | "ai.evaluate" => advice::request(self.game.as_ref(), method, p),
+            "ai.decide" | "ai.evaluate" | "arena.decide" => {
+                advice::request(self.game.as_ref(), method, p)
+            }
             "ai.simulate" => advice::simulate(self.game.as_ref(), p),
             "arena.run" => arena::run(p),
             "game.view" | "game.events" | "game.act" | "game.resolve" | "game.random_action"
@@ -197,7 +204,7 @@ impl Engine {
                             }
                             game.export()
                         } else {
-                            json!({"viewer":p["viewer"],"ruleset":RULESET,"rules":game.rules(),"replay_version":game.replay_version(),"events":game.visible_events(viewer(p)?,-1)})
+                            json!({"viewer":p["viewer"],"ruleset":RULESET,"rules":game.rules().saved(),"replay_version":game.replay_version(),"events":game.visible_events(viewer(p)?,-1)})
                         };
                         Ok(json!({"record":r}))
                     }

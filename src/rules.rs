@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum QiangGangFan {
+    DianPao,
+    ZiMo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GuoShuiMode {
     All,
     SameTile,
@@ -23,7 +30,7 @@ pub enum AllWait {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QuanQiuRen {
+pub(crate) enum LegacyExemption {
     Remaining,
     IncludeDiscard,
     RemainingAllowPi,
@@ -91,7 +98,11 @@ pub struct Rules {
     #[serde(deserialize_with = "pi_fan")]
     pub pi_fan: u8,
     pub qi_pi_red: bool,
-    pub quan_qiu_ren_exemption: QuanQiuRen,
+    pub qiang_gang_fan: QiangGangFan,
+    pub quan_qiu_ren_da_hu: bool,
+    // 只由旧版牌谱恢复。新局配置不能传入已撤销的豁免口径。
+    #[serde(skip)]
+    pub(crate) legacy_exemption: Option<LegacyExemption>,
     pub xia_yu_tiles: RainTiles,
     pub xia_yu_duration: RainDuration,
     pub tui_jin_dealer: bool,
@@ -117,7 +128,7 @@ impl Default for Rules {
 }
 impl Rules {
     // 版本 1 的固定值。将来调整开局默认值时，只改 Default，旧谱继续使用本表。
-    // 抢杠计法随牌谱版本确定，不属于可配置项。
+    // 第 1 版抢杠按自摸，由原谱版本决定。
     pub(crate) const V1: Self = Self {
         dealer_continues: false,
         gang_shang_hua_zi_mo: true,
@@ -127,7 +138,9 @@ impl Rules {
         lai_allow_over_four: true,
         pi_fan: 1,
         qi_pi_red: true,
-        quan_qiu_ren_exemption: QuanQiuRen::Remaining,
+        quan_qiu_ren_da_hu: false,
+        qiang_gang_fan: QiangGangFan::DianPao,
+        legacy_exemption: Some(LegacyExemption::Remaining),
         xia_yu_tiles: RainTiles::Ordinary,
         xia_yu_duration: RainDuration::EveryTurn,
         tui_jin_dealer: true,
@@ -139,7 +152,16 @@ impl Rules {
         interim_multiplier: InterimMultiplier::None,
     };
 
+    // 旧版对手模型按第 4 版默认规则校准，重建训练集时固定其规则和牌墙。
+    #[cfg(test)]
+    pub(crate) const V4: Self = Self {
+        lai_allow_over_four: false,
+        ..Self::V1
+    };
+
     const CURRENT: Self = Self {
+        quan_qiu_ren_da_hu: true,
+        legacy_exemption: None,
         lai_allow_over_four: false,
         ..Self::V1
     };
@@ -160,18 +182,65 @@ impl Rules {
         }
     }
 
-    pub(crate) fn v3_fields(self) -> serde_json::Value {
+    pub(crate) fn from_old_fields(value: &crate::Value) -> crate::Result<Self> {
+        let mut fields = value.clone();
+        let object = fields
+            .as_object_mut()
+            .ok_or_else(|| crate::invalid("旧版规则应为对象"))?;
+        if object.contains_key("quan_qiu_ren_da_hu") || object.contains_key("qiang_gang_fan") {
+            return Err(crate::invalid("旧谱不能覆盖全求人或抢杠计番"));
+        }
+        let mode = object
+            .remove("quan_qiu_ren_exemption")
+            .map(|v| crate::parse(&v))
+            .transpose()?
+            .unwrap_or(LegacyExemption::Remaining);
+        Ok(Self {
+            quan_qiu_ren_da_hu: false,
+            legacy_exemption: Some(mode),
+            ..crate::parse(&fields)?
+        })
+    }
+
+    // 位置和旧谱导出都保留原字段，独立分析可以原样复算。
+    pub(crate) fn saved(self) -> crate::Value {
         let mut fields = serde_json::json!(self);
-        fields.as_object_mut().unwrap().remove("dealer_continues");
+        if let Some(mode) = self.legacy_exemption {
+            fields.as_object_mut().unwrap().remove("quan_qiu_ren_da_hu");
+            fields.as_object_mut().unwrap().remove("qiang_gang_fan");
+            fields["quan_qiu_ren_exemption"] = serde_json::json!(mode);
+        }
         fields
     }
 
-    pub(crate) fn v2_fields(self) -> serde_json::Value {
-        let mut fields = self.v3_fields();
-        for k in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
-            fields.as_object_mut().unwrap().remove(k);
+    pub(crate) fn replay_fields(self, version: u8) -> crate::Value {
+        let mut fields = self.saved();
+        if version <= 3 {
+            fields.as_object_mut().unwrap().remove("dealer_continues");
+        }
+        if version <= 2 {
+            for k in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
+                fields.as_object_mut().unwrap().remove(k);
+            }
         }
         fields
+    }
+
+    pub(crate) fn write_position<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.legacy_exemption.is_some() {
+            self.saved().serialize(s)
+        } else {
+            self.serialize(s)
+        }
+    }
+
+    pub(crate) fn read_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let fields = serde_json::Value::Object(serde_json::Map::deserialize(d)?);
+        if fields.get("quan_qiu_ren_exemption").is_some() {
+            Self::from_old_fields(&fields).map_err(serde::de::Error::custom)
+        } else {
+            Self::deserialize(fields).map_err(serde::de::Error::custom)
+        }
     }
 
     // serde 默认也接受按字段顺序排列的数组。协议只接受具名覆盖项。
@@ -183,7 +252,8 @@ impl Rules {
     pub(crate) fn adds_zi_mo(self, origin: Origin) -> bool {
         match origin {
             Origin::ZiMo => true,
-            Origin::DianPao | Origin::QiangGang => false,
+            Origin::QiangGang => self.qiang_gang_fan == QiangGangFan::ZiMo,
+            Origin::DianPao => false,
             Origin::GangShangHua => self.gang_shang_hua_zi_mo,
             Origin::HaiDi => self.hai_di_zi_mo,
         }
@@ -227,16 +297,14 @@ impl Rules {
             _ => RainAction::NoTile,
         }
     }
+    // 只在点炮张符合承包条件时调用。此时各杠已处理完，手牌里已移除刚打出的牌。
     pub(crate) fn all_jiang(self, m: Mapping, hand: &[Tile], discard: Tile) -> bool {
-        use QuanQiuRen::*;
-        let allow_pi = matches!(
-            self.quan_qiu_ren_exemption,
-            RemainingAllowPi | IncludeDiscardAllowPi
-        );
-        let include = matches!(
-            self.quan_qiu_ren_exemption,
-            IncludeDiscard | IncludeDiscardAllowPi
-        );
+        use LegacyExemption::*;
+        let Some(mode) = self.legacy_exemption else {
+            return m.all_ordinary_jiang(hand.iter().copied().chain([discard]));
+        };
+        let allow_pi = matches!(mode, RemainingAllowPi | IncludeDiscardAllowPi);
+        let include = matches!(mode, IncludeDiscard | IncludeDiscardAllowPi);
         hand.iter()
             .copied()
             .chain(include.then_some(discard))

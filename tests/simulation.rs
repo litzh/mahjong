@@ -339,9 +339,10 @@ fn adaptive_players_can_be_mixed_without_losing_pairing_or_leaking_hands() {
     q["params"]["opponents"] = json!([
         {"model":"adaptive","perception":{"level":0}},
         {"level":1},
-        {"model":"adaptive","perception":{"level":2}}
+        {"model":"shape","perception":{"level":2}}
     ]);
     let mixed = ok(&mut e, q.clone());
+    assert_eq!(mixed["config"]["opponents"][2]["model"], "shape");
     assert_eq!(mixed["complete_samples"], 2);
     assert_eq!(
         mixed["config"]["opponents"][0]["perception"]["discard_count"],

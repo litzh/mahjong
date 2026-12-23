@@ -156,3 +156,44 @@ fn sampling_favors_a_matching_suit_and_downweights_recent_discards_without_banni
         "{uniform:?} vs {inferred:?}"
     );
 }
+
+// 每副各有一位 L1/L2/L3，轮流多配一位。按座位第一次看到的 1、2、3 张
+// 有序牌河分别计数，避免存活时间长的玩家对同一前缀重复贡献样本。
+#[test]
+#[ignore = "离线校准模拟打法的混合比例"]
+fn calibrate_opponent_models() {
+    use crate::{
+        RULESET,
+        ai::{Profile, Strategy},
+        game::Game,
+    };
+    let levels = [Strategy::Basic, Strategy::Heuristic, Strategy::Intermediate];
+    let mut counts = [[[0usize; 7]; 3]; 3];
+    for i in 0..480 {
+        let labels = SEATS.map(|s| (s.index() + i / 4) % 3);
+        let mut game = Game::create(&json!({
+            "game_id":"calibrate","ruleset":RULESET,"dealer":SEATS[i%4],
+            "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":(21001+i).to_string()},
+        }))
+        .unwrap();
+        let mut seen = [0; 4];
+        while !game.ended() && seen.iter().any(|&n| n < 3) {
+            game.step_with(|g, s, _| {
+                g.evaluate(s, Profile::new(levels[labels[s.index()]]), "6143", None)?
+                    .select("6143")
+                    .map(Option::unwrap)
+            })
+            .unwrap();
+            let view = game.position(None);
+            for s in SEATS {
+                let river = &view.rivers[&s];
+                let k = s.index();
+                if river.len() > seen[k] && seen[k] < 3 {
+                    counts[seen[k]][labels[k]][read_weight(river, true) as usize] += 1;
+                    seen[k] += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(counts, crate::ai::simulation::opponents::CALIBRATION);
+}

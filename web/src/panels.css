@@ -718,14 +718,22 @@ dialog:has(.rule-settings) {
   line-height: 1.65;
   font-variant-numeric: tabular-nums;
 }
-.inference {
+.stability small {
+  display: block;
+}
+.placement-advice {
+  border-block: 1px solid var(--line);
+  padding: 7px 0;
+  margin: 6px 0;
+}
+:is(.inference, .opponent-models) {
   margin: 4px 0;
 }
-.inference summary {
+:is(.inference, .opponent-models) summary {
   cursor: pointer;
   color: var(--gold);
 }
-.inference > div {
+:is(.inference, .opponent-models) > div {
   border-top: 1px solid var(--line);
   margin-top: 4px;
   padding-top: 4px;

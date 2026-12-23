@@ -50,6 +50,15 @@ fn qiang_gang_requires_three_payments_before_liability() {
     assert_eq!(legacy["fan_by_seat"], json!({"B":6,"C":12,"D":7}));
     assert_eq!(legacy["can_hu"], true);
     assert_eq!(legacy["settlement"]["liability"][0]["seat"], "D");
+
+    // W18 默认 7、5、5 番不能抢。改用自摸加番后，三家均达起和门槛。
+    let draw = round("W18", 3, json!({"qiang_gang_fan":"zi_mo"}));
+    let player = &draw["trace"]["1"]["B"];
+    assert_eq!(player["can_hu"], true);
+    assert_eq!(
+        player["judgment"]["fan_by_seat"],
+        json!({"A":7,"C":6,"D":6})
+    );
 }
 
 #[test]
@@ -109,29 +118,97 @@ fn push_can_exclude_dealer_or_waive_only_the_pi_discard() {
 }
 
 #[test]
-fn quan_qiu_ren_checks_discard_and_jiang_pi_separately() {
-    let mut args = example("R20", 0);
-    // 四碰成大和，点炮张可用非将的 6 筒。剩余手牌含 2 筒（皮子），癞子 4 筒。
-    for meld in args["start"]["melds"]["A"].as_array_mut().unwrap() {
-        let t = meld["take"].clone();
-        meld["type"] = json!("peng");
-        meld["tiles"] = json!([t, t, t]);
-    }
-    args["start"]["indicator"] = json!("3b");
-    args["start"]["hands"]["A"][0] = json!("6b");
-    args["start"]["hands"]["D"][0] = json!("6b");
-    args["start"]["hands"]["D"][1] = json!("2b");
-    args["steps"][0]["action"]["tile"] = json!("6b");
-    for (mode, liable) in [
-        ("remaining", true),
-        ("remaining_allow_pi", false),
-        ("include_discard_allow_pi", true),
+fn quan_qiu_ren_counts_only_exposed_melds_and_keeps_the_pair_constraint() {
+    for (id, pattern) in [
+        ("G01", false),
+        ("G08", true),
+        ("G10", true),
+        ("G12", false),
+        ("G13", true),
     ] {
-        args["start"]["rules"] = json!({"quan_qiu_ren_exemption":mode});
-        let r = scenario::run(&args).unwrap();
+        for enabled in [true, false] {
+            let mut args = example(id, 0);
+            args["position"]["rules"] = json!({"quan_qiu_ren_da_hu":enabled});
+            let h = analysis::run("analysis.hu", &args).unwrap();
+            assert_eq!(
+                h["patterns"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("quan_qiu_ren")),
+                enabled && pattern
+            );
+            assert_eq!(h["size"] == "da_hu", id == "G13" || (enabled && pattern));
+        }
+    }
+    for id in ["G09", "G11"] {
+        let h = analysis::run("analysis.hu", &example(id, 0)).unwrap();
+        assert_eq!(h["can_hu"], false);
+    }
+    for kind in ["dian_gang", "jia_gang"] {
+        let mut args = example("G10", 0);
+        args["position"]["melds"]["A"][2]["type"] = json!(kind);
+        args["position"]["melds"]["A"][2]["tiles"] = json!(["1z", "1z", "1z", "1z"]);
+        let h = analysis::run("analysis.hu", &args).unwrap();
+        assert_eq!(h["patterns"], json!(["quan_qiu_ren"]));
+    }
+}
+
+#[test]
+fn robbing_a_jiang_kong_can_add_a_pattern_and_a_reason_but_never_a_second_share() {
+    let mut args = example("G10", 0);
+    args["position"]["hand"] = json!(["5b"]); // 8 筒四张都在加杠者处，只能用癞子配将
+    args["position"]["melds"]["D"] =
+        json!([{"type":"peng","tiles":["8b","8b","8b"],"from":"B","take":"8b"}]);
+    args["tile"] = json!("8b");
+    args["source"] = json!({"type":"qiang_gang","from":"D"});
+    for (mode, enabled, expected, fan) in [
+        ("dian_pao", true, json!(["qiang_gang", "quan_qiu_ren"]), 8),
+        ("dian_pao", false, json!(["qiang_gang"]), 7),
+        ("zi_mo", true, json!(["qiang_gang"]), 8),
+        ("zi_mo", false, json!(["qiang_gang"]), 8),
+    ] {
+        let rules = json!({"qiang_gang_fan":mode,"quan_qiu_ren_da_hu":enabled});
+        args["position"]["rules"] = rules.clone();
+        let hu = analysis::run("analysis.hu", &args).unwrap();
+        assert_eq!(hu["patterns"], expected);
+        assert_eq!(hu["self_fan"], fan);
+        assert_eq!(hu["hard"], false);
+        let r = round("R17", 1, rules);
         let entry = &r["trace"]["2"]["last_entry"];
-        assert_eq!(entry["seat"], "A");
-        assert_eq!(!entry["liability"].as_array().unwrap().is_empty(), liable);
+        let reasons = entry["liability"].as_array().unwrap();
+        assert_eq!(reasons.len(), if mode == "zi_mo" { 1 } else { 2 });
+        assert!(reasons.iter().all(|l| l["seat"] == "D"));
+        assert_eq!(
+            entry["delta"]["A"]["num"].as_i64().unwrap(),
+            -entry["delta"]["D"]["num"].as_i64().unwrap()
+        );
+        for line in entry["lines"].as_array().unwrap() {
+            let items = line["items"].as_array().unwrap();
+            let has = |k: &str| items.iter().any(|item| item["kind"] == k);
+            assert_eq!(has("zi_mo"), mode == "zi_mo");
+            assert_eq!(has("dian_pao"), mode == "dian_pao" && line["seat"] == "D");
+        }
+    }
+}
+
+#[test]
+fn old_positions_preserve_non_jiang_and_concealed_kong_exemptions() {
+    let mut args = example("G12", 0);
+    args["position"]["replay_version"] = json!(4);
+    let old = analysis::run("analysis.hu", &args).unwrap();
+    assert_eq!(old["missing"], json!(["quan_qiu_ren_exemption"]));
+    let m = tiles::Mapping::new(parse(&json!("3b")).unwrap());
+    let hand: Vec<Tile> = parse(&json!(["2b", "5w"])).unwrap();
+    for (mode, exempt) in [
+        ("remaining", false),
+        ("remaining_allow_pi", true),
+        ("include_discard_allow_pi", false),
+    ] {
+        let rules = Rules::from_old_fields(&json!({"quan_qiu_ren_exemption":mode})).unwrap();
+        assert_eq!(
+            rules.all_jiang(m, &hand, parse(&json!("6b")).unwrap()),
+            exempt
+        );
     }
 }
 
@@ -353,5 +430,30 @@ fn fourth_opening_cancels_rain_only_when_it_breaks_the_suit() {
         let check = analysis::run("validate.history", &args).unwrap();
         assert_eq!(check["status"], if valid { "valid" } else { "invalid" });
         args["events"].as_array_mut().unwrap().pop();
+    }
+}
+
+#[test]
+fn wind_scores_include_each_interim_payment_once_at_the_decision() {
+    let mut g = Game::create(&json!({
+        "game_id":"scores","ruleset":RULESET,"dealer":"C",
+        "setup":{"kind":"seeded","seed":"42","shuffle":tiles::SHUFFLE}
+    }))
+    .unwrap();
+    let opening = ai::WindContext {
+        rotations: 14,
+        form: None,
+        balance: [1, -1, 0, 0],
+    };
+    g.record(score::interim(&g.board, A, "qi_pi"));
+    assert_eq!(
+        g.wind_context(opening).unwrap().balance,
+        [1801, -601, -600, -600]
+    );
+    g.record(score::interim(&g.board, C, "shi_gang"));
+    for _ in 0..2 {
+        let at_decision = g.wind_context(opening).unwrap();
+        assert_eq!(at_decision.balance, [1201, -1201, 1200, -1200]);
+        assert_eq!(at_decision.rotations, 14);
     }
 }
