@@ -1,9 +1,13 @@
 //! 每副的对局、回放验证及目标座位的客观统计。统计不回传给策略。
-use super::{
-    Config,
-    stats::{Points, Timings},
+use super::{Config, stats::Timings};
+use crate::{
+    ai::Profile,
+    competition::{Deal, Hand},
+    game::Game,
+    model::*,
+    score::{Outcome, SeatResult},
+    *,
 };
-use crate::{ai::Profile, game::Game, model::*, *};
 use serde::Serialize;
 use serde_json::json;
 use std::time::Instant;
@@ -69,86 +73,51 @@ impl Progress {
     }
 }
 
+#[derive(Default, Serialize)]
+pub(super) struct Searches {
+    pub simulations: usize,
+    pub fallbacks: usize,
+}
+impl Searches {
+    fn empty(&self) -> bool {
+        self.simulations == 0 && self.fallbacks == 0
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Round {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deal: Option<Deal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta: Option<Seats<score::Points>>,
     pub id: String,
     rev: u64,
     pub decisions: usize,
     pub target_decisions: usize,
-    pub winner: Option<Seat>,
-    pub source: Option<Source>,
-    pub jin_ding: bool,
-    pub net: Points,
-    pub hu_delta: Points,
-    pub liability: Vec<Value>,
+    #[serde(flatten)]
+    pub result: SeatResult,
     pub progress: Progress,
-}
-
-impl Round {
-    fn finish(
-        game: &Game,
-        seat: Seat,
-        result: &Value,
-        decisions: usize,
-        target_decisions: usize,
-        progress: Progress,
-    ) -> Result<Self> {
-        let delta: Seats<Points> = parse(&result["delta"])?;
-        if delta.len() != 4 || delta.values().map(|p| p.0).sum::<i64>() != 0 {
-            return Err(error("UNBALANCED", "四家结算不守恒"));
-        }
-        let winner: Option<Seat> = parse(&result["winner"])?;
-        let source: Option<Source> = parse(&result["source"])?;
-        let hu = result["entries"]
-            .as_array()
-            .and_then(|entries| entries.iter().find(|e| e["kind"] == "hu"));
-        if winner.is_some() != hu.is_some() || winner.is_some() != source.is_some() {
-            return Err(error("INVALID_OUTCOME", "和牌记录与结算不一致"));
-        }
-        let mut liability = vec![];
-        let mut hu_delta = Points(0);
-        if let Some(entry) = hu {
-            hu_delta = parse(&entry["delta"][seat.name()])?;
-            liability = entry["liability"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|l| l["seat"] == seat.name())
-                .cloned()
-                .collect();
-        }
-        Ok(Self {
-            id: game.id.clone(),
-            rev: game.rev,
-            decisions,
-            target_decisions,
-            winner,
-            source,
-            jin_ding: hu.is_some_and(|e| e["jin_ding"] == true),
-            net: delta[&seat],
-            hu_delta,
-            liability,
-            progress,
-        })
-    }
+    #[serde(skip_serializing_if = "Searches::empty")]
+    pub search: Searches,
 }
 
 pub(super) fn play(
     cfg: &Config,
-    index: usize,
+    id: String,
+    deal: &Deal,
     target: Seat,
     arm: &'static str,
     profile: Profile,
     times: &mut Timings,
-) -> Result<(Round, Value)> {
+) -> Result<(Round, Hand, Value)> {
     let players = cfg.players(target, profile);
-    let id = format!("{}-{}-{arm}", index + 1, target.name());
     let mut game = Game::create(
         &json!({"game_id":id,"ruleset":cfg.ruleset,"rules":cfg.rules,
-        "dealer":SEATS[index%4],"previous_jin_ding":null,
-        "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":cfg.wall_seeds[index]}}),
+        "dealer":deal.dealer,"previous_jin_ding":deal.previous_jin_ding,
+        "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":deal.seed}}),
     )?;
     let mut progress = Progress::default();
+    let mut search = Searches::default();
     let mut decisions = 0;
     let mut target_decisions = 0;
     while !game.ended() {
@@ -161,12 +130,16 @@ pub(super) fn play(
         let step = game.step_with(|g, s, phase| {
             seat = Some(s);
             let start = (cfg.timing && s == target).then(Instant::now);
-            let evaluation = g.evaluate(s, players[&s])?;
+            let evaluation = g.evaluate(s, players[&s], &deal.bot_seed)?;
             let action = evaluation
-                .select(&cfg.bot_seed)?
+                .select(&deal.bot_seed)?
                 .ok_or_else(|| error("ILLEGAL_ACTION", "机器人没有选择动作"))?;
             if let Some(start) = start {
                 times.record(arm, phase, evaluation.candidates.len(), start.elapsed());
+            }
+            if let Some(info) = &evaluation.search {
+                search.simulations += info.simulations + info.repeat_simulations.unwrap_or(0);
+                search.fallbacks += usize::from(info.fallback.is_some());
             }
             decisions += 1;
             target_decisions += usize::from(s == target);
@@ -200,17 +173,21 @@ pub(super) fn play(
     }
 
     let outcome = game.summary()["outcome"].take();
-    let round = Round::finish(
-        &game,
-        target,
-        &outcome,
-        decisions,
-        target_decisions,
-        progress,
-    )
-    .map_err(
+    let result = Outcome::read(&outcome, target).map_err(
         |cause| json!({"code":cause["code"],"cause":cause,"rev":game.rev,"record":game.export()}),
     )?;
+    let hand = Hand::new(deal.dealer, &result);
+    let round = Round {
+        deal: (!cfg.match_mode.free()).then(|| deal.clone()),
+        delta: (!cfg.match_mode.free()).then_some(result.delta),
+        id: game.id.clone(),
+        rev: game.rev,
+        decisions,
+        target_decisions,
+        search,
+        result: result.target,
+        progress,
+    };
     let mut args = json!({"game_id":"replay"});
     args["record"] = game.export();
     // load 逐步检查事件，终局再独立比较版本号与逐家结算。
@@ -221,7 +198,7 @@ pub(super) fn play(
     if replay.rev != game.rev || replay.summary()["outcome"] != outcome {
         return Err(json!({"code":"REPLAY_MISMATCH","rev":game.rev,"record":args["record"]}));
     }
-    Ok((round, args["record"].take()))
+    Ok((round, hand, args["record"].take()))
 }
 
 pub(super) fn first_difference(left: &Value, right: &Value, target: Seat) -> Option<Value> {

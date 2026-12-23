@@ -275,6 +275,11 @@ pub struct Position {
     // 本人的漏推事实。即使允许补救承包，停和仍可独立生效。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tui_jin_missed: bool,
+    // 只记录本人尚未解除的责任。模拟续局不需要读取其他玩家的真实历史。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tui_jin_pending: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xia_yu_missed: Vec<Seat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Drawn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

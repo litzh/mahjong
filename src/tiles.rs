@@ -149,18 +149,20 @@ pub(crate) fn stream_rng(seed: &str, stream: u64) -> Result<ChaCha20Rng> {
     rng.set_stream(stream);
     Ok(rng)
 }
-#[cfg(feature = "web")]
 pub(crate) fn derive_seed(seed: &str, stream: u64) -> Result<String> {
     Ok(stream_rng(seed, stream)?.next_u64().to_string())
+}
+pub(crate) fn shuffle<T>(rng: &mut ChaCha20Rng, items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let j = uniform(rng, i + 1);
+        items.swap(i, j);
+    }
 }
 pub fn seeded(seed: &str) -> Result<([u8; 2], Vec<Tile>)> {
     let mut rng = ChaCha20Rng::from_seed(key(seed)?);
     let dice = std::array::from_fn(|_| uniform(&mut rng, 6) as u8 + 1);
     let mut wall: Vec<_> = Tile::all().flat_map(|t| [t; 4]).collect();
-    for i in (1..wall.len()).rev() {
-        let j = uniform(&mut rng, i + 1);
-        wall.swap(i, j);
-    }
+    shuffle(&mut rng, &mut wall);
     Ok((dice, wall))
 }
 pub(crate) fn setup(s: &Value) -> Result<Value> {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Bot,
+  Trophy,
   ChartNoAxesColumn,
   Check,
   ChevronLeft,
@@ -19,6 +20,7 @@ import { Tile } from './Art'
 import {
   type Analysis,
   type GameEvent,
+  type Evaluation,
   type Judgment,
   type Table,
   api,
@@ -53,7 +55,7 @@ function Seed({ t }: { t: Table }) {
     </div>
   )
 }
-function Information({ t, restart, showRules }: { t: Table; restart: () => void; showRules: () => void }) {
+function Information({ t, restart, showRules, showStandings }: Pick<Props, 't' | 'showRules' | 'showStandings'> & { restart: () => void }) {
   const count = changes(t)
   const p = t.position
   return (
@@ -80,6 +82,14 @@ function Information({ t, restart, showRules }: { t: Table; restart: () => void;
           <RotateCcw />
         </button>
       </div>
+      {t.competition && (
+        <button className="wind-progress" onClick={showStandings} aria-label="比赛积分榜">
+          <Trophy size={15} />
+          {t.competition.finished ? '一风赛已结束' : '第 ' + t.competition.circle + ' 圈 · 第 ' + t.competition.dealer_turn + ' 庄'}
+          {t.competition.repeats > 0 && !t.competition.finished && ' · 连庄 ' + t.competition.repeats}
+          <span>积分榜 ›</span>
+        </button>
+      )}
       <div className="mapping">
         <div>
           指示牌
@@ -194,25 +204,30 @@ function verdict(j: Judgment) {
       .join('、') || '不能和牌'
   )
 }
-function Study({ t, selected }: { t: Table; selected: number }) {
-  const [data, setData] = useState<Analysis | null>()
-  const [level, setLevel] = useState<2 | 3>(2)
-  const [error, setError] = useState('')
+// 只复用同一步的结果，避免翻页时根据上一步的候选发起模拟。
+function useStudyResult<T>(t: Table, op: 'analyze' | 'advice_l4', enabled = true) {
+  const [saved, save] = useState<{ table: Table; result?: T; error?: string }>()
+  const current = saved?.table === t ? saved : undefined
   useEffect(() => {
+    if (!enabled || current) return
     let active = true
-    setData(undefined)
-    setError('')
-    api<Analysis | null>('analyze', { id: t.game_id, at: t.rev })
-      .then((r) => {
-        if (active) setData(r)
+    api<T>(op, { id: t.game_id, at: t.rev })
+      .then((result) => {
+        if (active) save({ table: t, result })
       })
       .catch((e) => {
-        if (active) setError(e.message)
+        if (active) save({ table: t, error: e.message })
       })
-    return () => {
-      active = false
-    }
-  }, [t])
+    return () => { active = false }
+  }, [t, op, enabled, current])
+  return current
+}
+
+function Study({ t, selected }: { t: Table; selected: number }) {
+  const [level, setLevel] = useState<2 | 3 | 4>(2)
+  const { result: data, error } = useStudyResult<Analysis | null>(t, 'analyze') ?? {}
+  const needL4 = level === 4 && !!data?.advice_l3
+  const current = useStudyResult<Evaluation>(t, 'advice_l4', needL4)
   const code = handFor(t)[selected]
   const opts = data?.options
   const waits = opts?.find((o) => o.action.tile === code)?.waits ?? data?.waits
@@ -240,9 +255,13 @@ function Study({ t, selected }: { t: Table; selected: number }) {
             <div className="advice-level" role="group" aria-label="建议等级">
               <button aria-pressed={level === 2} onClick={() => setLevel(2)}>L2 初级</button>
               <button aria-pressed={level === 3} onClick={() => setLevel(3)}>L3 中级</button>
+              <button aria-pressed={level === 4} onClick={() => setLevel(4)}>L4 高级</button>
             </div>
           )}
-          <Advice key={[t.game_id, t.rev, selected, level].join('-')} data={data} code={code} level={level} />
+          {needL4 && !current ? <p role="status">正在模拟候选动作…</p>
+            : level === 4 && current?.error ? <p role="alert">{current.error}</p>
+            : <Advice key={[t.game_id, t.rev, selected, level].join('-')}
+                data={{ ...data, advice_l4: current?.result }} code={code} level={level} />}
           {data.current && <p>当前来牌 · {verdict(data.current)}</p>}
           {(waits || opts) && (
             <>
@@ -308,6 +327,7 @@ type Props = {
   jump: (at: number, full?: boolean) => void
   exit: () => void
   showRules: () => void
+  showStandings: () => void
   branch: (at: number) => void
 }
 export function Sidebar({
@@ -322,11 +342,12 @@ export function Sidebar({
   branch,
   at,
   showRules,
+  showStandings,
 }: Props) {
   const [study, setStudy] = useState(false)
   return (
     <aside>
-      <Information t={t} showRules={showRules} restart={() => branch(0)} />
+      <Information t={t} showRules={showRules} showStandings={showStandings} restart={() => branch(0)} />
       {reviewing && (
         <section className="panel review">
           <div className="row">

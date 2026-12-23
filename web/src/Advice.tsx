@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bot } from 'lucide-react'
 import { Tile } from './Art'
-import { type Action, type Analysis, type Candidate, type Progress, label, seats, tileName, wind } from './model'
+import { type Action, type Analysis, type Candidate, type Evaluation, type Progress, label, rolloutNames, seats, tileName, wind } from './model'
 
 function describe(a: Action) {
   if (a.use) return '吃 ' + a.use.map(tileName).join('、')
@@ -102,12 +102,85 @@ function Tactics({ plan }: { plan: NonNullable<Progress['tactics']> }) {
   )
 }
 
-export function Advice({ data, code, level }: { data: Analysis; code?: string; level: 2 | 3 }) {
-  const [preview, show] = useState<Candidate>()
-  const advice = level === 3 ? data.advice_l3 : data.advice
-  const rows = [...(advice?.candidates ?? [])].sort((a, b) =>
-    (b.score ?? b.probability) - (a.score ?? a.probability),
+const signed = (n: number) => (n > 0 ? '+' : '') + Number(n.toFixed(2))
+const interval = (ci: [number, number]) => signed(ci[0]) + ' 至 ' + signed(ci[1])
+
+function Inference({ signals }: { signals: NonNullable<Evaluation['search']>['inference'] }) {
+  if (!signals) return null
+  if (!Object.keys(signals).length) return <small>暂无线索，均匀采样。</small>
+  return (
+    <details className="inference">
+      <summary>各家持牌线索</summary>
+      {seats.map((s) => {
+        const x = signals[s]
+        if (!x) return null
+        const weight = x.read_weight === 0 ? '不推断牌形' : x.read_weight <= 2 ? '弱' : x.read_weight <= 4 ? '中' : '强'
+        const patterns = [
+          x.qing_suit && '清一色（' + ({ w: '万', b: '筒', t: '条' })[x.qing_suit] + '）',
+          x.peng_peng && '碰碰和',
+          x.jiang_yi_se && '将一色',
+          x.feng_yi_se && '风一色',
+        ].filter(Boolean)
+        return (
+          <div key={s}>
+            {wind(s)}家 · 记得 {x.known_discards} 张弃牌 · {x.open_melds} 口
+            <div>{x.read_weight === 0 ? weight : '推断权重' + weight}
+              {x.read_weight > 0 && patterns.length > 0 && '，可能做' + patterns.join('、')}
+            </div>
+          </div>
+        )
+      })}
+      <small>只根据本局可见打法调整采样权重，实际手牌仍未知。</small>
+    </details>
   )
+}
+
+function Simulation({ search, current, version }: { version: keyof typeof rolloutNames; search: NonNullable<Evaluation['search']>; current: Candidate }) {
+  if (search.fallback) {
+    return <p>{search.fallback === 'step_limit' ? '部分模拟尚未终局' : '局面信息不足'}，沿用 L3 建议。</p>
+  }
+  const estimate = current.estimate
+  const changed = search.leader && describe(search.leader) !== describe(search.baseline)
+  return (
+    <div className="simulation">
+      <strong>{search.candidates} 个动作 · {search.complete_samples} 组配对模拟</strong>
+      <div>模拟打法 · {rolloutNames[version]}</div>
+      <Inference signals={search.inference} />
+      {estimate ? (
+        <>
+          {search.repeat_simulations !== undefined && (
+            <div>本副 {signed(estimate.repeat?.mean_current ?? estimate.mean_net)} · 连庄贡献 {signed(estimate.repeat?.mean_extra ?? 0)}
+              <small>庄家和牌率 {((estimate.repeat?.rate ?? 0) * 100).toFixed(1)}%，连庄时多模拟一副。</small>
+            </div>
+          )}
+          <div>平均净分 <b>{signed(estimate.mean_net)}</b> · 排名 {estimate.rank}</div>
+          {estimate.ci95 && <div>95% 区间 {interval(estimate.ci95)}</div>}
+          <div>和牌 {(estimate.attack.hu.rate * 100).toFixed(1)}% · 点炮 {(estimate.defense.dian_pao.rate * 100).toFixed(1)}%</div>
+        </>
+      ) : <div>此动作未入选模拟，以下为 L3 分析。</div>}
+      {search.leader && search.compared_to && search.ci95 && (
+        <small>
+          {describe(search.leader)} 相对 {describe(search.compared_to)} 的净分差区间为 {interval(search.ci95)}。
+          {search.evidence === 'insufficient'
+            ? (changed ? '优势不明确，保留 L3 首选。' : '尚不能确认稳定优势。')
+            : (changed ? '本次模拟支持调整 L3 首选。' : '模拟与 L3 建议一致。')}
+        </small>
+      )}
+    </div>
+  )
+}
+
+export function Advice({ data, code, level }: { data: Analysis; code?: string; level: 2 | 3 | 4 }) {
+  const [preview, show] = useState<Candidate>()
+  const advice = level === 4 ? data.advice_l4 : level === 3 ? data.advice_l3 : data.advice
+  const simulated = !!advice?.search && !advice.search.fallback
+  const rows = [...(advice?.candidates ?? [])].sort((a, b) => {
+    if (level === 4) {
+      const order = b.probability - a.probability || (a.estimate?.rank ?? 99) - (b.estimate?.rank ?? 99)
+      if (order) return order
+    }
+    return (b.score ?? b.probability) - (a.score ?? a.probability)
+  })
   const best = rows[0]
   const selected = code && rows.find(({ action: a }) =>
     a.tile === code && (a.type === 'discard' || (a.type === 'dan_gang' && !a.replace)),
@@ -125,6 +198,7 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
         </div>
       ) : <h3>当前手牌</h3>}
       {current && current !== best && <div className="preview">对比 · {describe(current.action)}</div>}
+      {advice?.search && <Simulation search={advice.search} current={current} version={advice.profile.version} />}
       {current?.facts && (
         <small>{current.facts.replacement ? '补牌前' : current.facts.follow_up ? '后续出牌后' : current.action.type === 'pass' ? '过牌后' : '出牌后'}</small>
       )}
@@ -143,7 +217,7 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
       {rows.length > 1 && best.score != null && (
         <details className="compare-actions">
           <summary>比较全部 {rows.length} 个动作</summary>
-          <div><span>动作</span><span>向听</span><span>进张</span><span>评分</span></div>
+          <div><span>动作</span><span>向听</span><span>进张</span><span>{simulated ? '均分' : '评分'}</span></div>
           {rows.map((c, i) => (
             <button
               key={i}
@@ -157,10 +231,10 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
               <span>{describe(c.action)}</span>
               <span>{c.facts?.shanten}</span>
               <span>{c.facts?.unseen_total}</span>
-              <span>{c.score}</span>
+              <span>{simulated ? (c.estimate ? signed(c.estimate.mean_net) : '—') : c.score}</span>
             </button>
           ))}
-          <p>点击预览，不会出牌。评分仅用于比较本次选择。未见牌包含他家暗牌，补牌按未见张数估算。</p>
+          <p>点击预览，不会出牌。{simulated ? '建议动作置顶，均分含本次模拟的全部净分。横线表示未参与模拟。' : '评分仅用于比较本次选择。未见牌包含他家暗牌，补牌按未见张数估算。'}</p>
         </details>
       )}
     </section>

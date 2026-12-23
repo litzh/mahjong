@@ -1106,7 +1106,7 @@ fn discard_limits_apply_to_analysis_by_source_and_respect_missing_fan() {
 fn rules_are_resolved_once_and_replayed_without_fallback() {
     let mut g = Engine::study();
     let defaults = call(&mut g, "rules", "rules.defaults", json!({}))["rules"].take();
-    assert_eq!(defaults.as_object().unwrap().len(), 17);
+    assert_eq!(defaults.as_object().unwrap().len(), 18);
     assert_eq!(defaults["gang_shang_hua_zi_mo"], true);
     assert_eq!(defaults["hai_di_zi_mo"], true);
     assert!(defaults.get("qiang_gang_fan").is_none());
@@ -1151,7 +1151,7 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
         .unwrap();
     act(&mut g, 0, "A", discard.clone());
     let full = record(&mut g, "full");
-    assert_eq!(full["replay_version"], 3);
+    assert_eq!(full["replay_version"], 4);
     assert_eq!(full["initial"]["rules"], expected);
     assert_eq!(record(&mut g, "public")["rules"], expected);
     let mut loaded = Engine::study();
@@ -1191,7 +1191,25 @@ fn rules_are_resolved_once_and_replayed_without_fallback() {
             "INCOMPATIBLE_REPLAY"
         );
     }
-    let mut v2 = full.clone();
+    let mut v3 = full.clone();
+    v3["replay_version"] = json!(3);
+    v3["initial"]["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dealer_continues");
+    let mut historic = Engine::study();
+    call(
+        &mut historic,
+        "load",
+        "replay.load",
+        json!({"game_id":"g","record":v3}),
+    );
+    assert_eq!(record(&mut historic, "full"), v3);
+    assert_eq!(
+        view(&mut historic, "A")["position"]["rules"]["dealer_continues"],
+        false
+    );
+    let mut v2 = v3.clone();
     v2["replay_version"] = json!(2);
     for key in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
         v2["initial"]["rules"].as_object_mut().unwrap().remove(key);

@@ -49,7 +49,7 @@ pub(super) fn request(game: Option<&Game>, method: &str, args: &Value) -> Result
         .ok_or_else(|| error("GAME_NOT_FOUND", "没有找到该副牌"))?;
     g.check_rev(args)?;
     let seat: Seat = parse(&args["seat"])?;
-    let evaluation = g.evaluate(seat, profile)?;
+    let evaluation = g.evaluate(seat, profile, seed)?;
     if !decide {
         return Ok(report(&evaluation, "all"));
     }
@@ -63,6 +63,63 @@ pub(super) fn request(game: Option<&Game>, method: &str, args: &Value) -> Result
         result["evaluation"] = report(&evaluation, "all");
     }
     Ok(result)
+}
+
+fn read_actions(values: &Value) -> Result<Vec<Action>> {
+    let mut actions = vec![];
+    for value in values
+        .as_array()
+        .ok_or_else(|| invalid("需要候选动作数组"))?
+    {
+        let action = game::action(value)?;
+        if actions.contains(&action) {
+            return Err(invalid("候选动作重复"));
+        }
+        actions.push(action);
+    }
+    if actions.is_empty() {
+        return Err(invalid("需要至少一个候选动作"));
+    }
+    Ok(actions)
+}
+
+pub(super) fn simulate(game: Option<&Game>, args: &Value) -> Result<Value> {
+    let mut config = args.as_object().unwrap().clone();
+    let view = if let Some(position) = config.remove("position") {
+        if ["game_id", "seat", "expect_rev"]
+            .iter()
+            .any(|k| config.contains_key(*k))
+        {
+            return Err(invalid("独立局面和对局参数不能混用"));
+        }
+        validation::read_position(&position)?
+    } else {
+        let id = string(args, "game_id")?;
+        let g = game
+            .filter(|g| g.id == id)
+            .ok_or_else(|| error("GAME_NOT_FOUND", "没有找到该副牌"))?;
+        g.check_rev(args)?;
+        for key in ["game_id", "seat", "expect_rev"] {
+            config.remove(key);
+        }
+        g.position(Some(parse(&args["seat"])?))
+    };
+    let actions = config
+        .remove("actions")
+        .as_ref()
+        .map(read_actions)
+        .transpose()?;
+    if config.get("profile").is_some_and(|v| !v.is_object())
+        || config.get("opponents").is_some_and(|v| {
+            !v.as_array()
+                .is_some_and(|a| a.len() == 3 && a.iter().all(Value::is_object))
+        })
+    {
+        return Err(invalid(
+            "模拟策略须为 profile 对象或由三个对象组成的 opponents 数组",
+        ));
+    }
+    ai::simulation::run(view, actions, parse(&Value::Object(config))?)
 }
 
 fn independent(args: &Value, profile: Profile) -> Result<Value> {
@@ -86,20 +143,7 @@ fn independent(args: &Value, profile: Profile) -> Result<Value> {
     if let Some(events) = args.get("events") {
         check_events(&p, seat, events, args.get("rev").map(|_| rev))?;
     }
-    let mut actions = vec![];
-    for value in args["actions"]
-        .as_array()
-        .ok_or_else(|| invalid("需要候选动作数组"))?
-    {
-        let action = game::action(value)?;
-        if actions.contains(&action) {
-            return Err(invalid("候选动作重复"));
-        }
-        actions.push(action);
-    }
-    if actions.is_empty() {
-        return Err(invalid("独立评估需要至少一个候选动作"));
-    }
+    let actions = read_actions(&args["actions"])?;
     let missing = check_candidates(&p, seat, &actions, profile)?;
     if !missing.is_empty() {
         return Ok(
@@ -107,12 +151,15 @@ fn independent(args: &Value, profile: Profile) -> Result<Value> {
             "status":"unknown","missing":missing,"candidates":[]}),
         );
     }
-    let evaluation = profile.evaluate(&DecisionInput {
-        seat,
-        rev,
-        position: &p,
-        legal_actions: &actions,
-    })?;
+    let evaluation = profile.evaluate_seeded(
+        &DecisionInput {
+            seat,
+            rev,
+            position: &p,
+            legal_actions: &actions,
+        },
+        string(args, "bot_seed")?,
+    )?;
     Ok(report(&evaluation, "subset"))
 }
 
@@ -151,21 +198,8 @@ fn check_candidates(
     profile: Profile,
 ) -> Result<Vec<String>> {
     let mut missing = vec![];
-    let phase = p.phase.ok_or_else(|| invalid("需要指定行动阶段"))?;
-    if !game::can_act(phase, p.actor, p.pending, s) {
-        return Err(invalid("该座位无行动权或缺少当前行动人、待决牌"));
-    }
+    let phase = validation::decision_phase(p, s, &mut missing)?;
     let response = matches!(phase, Phase::Claim | Phase::Rob);
-    if response && (p.actor.is_some() || p.drawn.is_some())
-        || !response && p.pending.is_some()
-        || p.drawn
-            .is_some_and(|d| matches!(d.source, DrawKind::HaiDi) != (phase == Phase::HaiDi))
-        || phase == Phase::HaiDi && p.wall_left.is_some_and(|n| !(9..=13).contains(&n))
-        || phase != Phase::HaiDi && p.wall_left.is_some_and(|n| !(13..=82).contains(&n))
-        || phase == Phase::Rob && p.wall_left == Some(13)
-    {
-        return Err(invalid("阶段与待决牌、摸牌或牌墙张数不符"));
-    }
     if p.mapping().is_none() {
         missing.push("indicator".into());
     }
@@ -181,22 +215,6 @@ fn check_candidates(
     let hand = p.hand.as_ref().unwrap();
     if hand.len() + 3 * p.groups(s).len() != if response { 13 } else { 14 } {
         return Err(invalid("手牌张数与阶段不符"));
-    }
-    if let Some(pending) = p.pending {
-        if p.mapping().unwrap().special(pending.tile) {
-            return Err(invalid("特殊牌不能进入响应窗口"));
-        }
-        if phase == Phase::Rob
-            && !p
-                .groups(pending.from)
-                .iter()
-                .any(|m| m.kind == Kind::Peng && m.tiles[0] == pending.tile)
-        {
-            if p.complete("melds", pending.from) {
-                return Err(invalid("加杠者没有对应的碰"));
-            }
-            missing.push(format!("melds.{:?}", pending.from));
-        }
     }
     // 缺少墙余时仅允许对不依赖补牌的候选给出确定结论。
     if actions.iter().any(Action::requires_replacement) && p.wall_left.is_none() {

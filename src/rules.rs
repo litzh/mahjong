@@ -1,6 +1,6 @@
 //! 一副牌共用一份规则。创建局面允许部分覆盖，新版牌谱始终写入完整值。
 use crate::{
-    model::Origin,
+    model::{Origin, Seat},
     tiles::{Mapping, Tile},
 };
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,7 @@ pub enum InterimMultiplier {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
+    pub dealer_continues: bool,
     pub gang_shang_hua_zi_mo: bool,
     pub hai_di_zi_mo: bool,
     pub guo_shui: GuoShuiMode,
@@ -118,6 +119,7 @@ impl Rules {
     // 版本 1 的固定值。将来调整开局默认值时，只改 Default，旧谱继续使用本表。
     // 抢杠计法随牌谱版本确定，不属于可配置项。
     pub(crate) const V1: Self = Self {
+        dealer_continues: false,
         gang_shang_hua_zi_mo: true,
         hai_di_zi_mo: true,
         guo_shui: GuoShuiMode::All,
@@ -150,8 +152,22 @@ impl Rules {
         self
     }
 
-    pub(crate) fn v2_fields(self) -> serde_json::Value {
+    pub(crate) fn next_dealer(self, dealer: Seat, winner: Option<Seat>) -> Seat {
+        if self.dealer_continues && winner == Some(dealer) {
+            dealer
+        } else {
+            dealer.next()
+        }
+    }
+
+    pub(crate) fn v3_fields(self) -> serde_json::Value {
         let mut fields = serde_json::json!(self);
+        fields.as_object_mut().unwrap().remove("dealer_continues");
+        fields
+    }
+
+    pub(crate) fn v2_fields(self) -> serde_json::Value {
+        let mut fields = self.v3_fields();
         for k in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
             fields.as_object_mut().unwrap().remove(k);
         }

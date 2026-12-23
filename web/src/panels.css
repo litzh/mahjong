@@ -361,12 +361,17 @@ dialog::backdrop {
   gap: 8px;
   margin-bottom: 14px;
 }
-@media (min-width: 680px) {
+@media (min-width: 740px) {
   dialog:has(.policies) {
-    width: min(640px, 94vw);
+    width: min(760px, 94vw);
   }
   .policies {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (max-width: 739px) {
+  .policies button:last-child {
+    grid-column: 1 / -1;
   }
 }
 .policies button {
@@ -408,6 +413,26 @@ dialog::backdrop {
   display: grid;
   gap: 7px;
   font-size: 13px;
+  color: var(--muted);
+}
+.l4-budget .bot-seats {
+  margin-top: 0;
+}
+.rollout-settings {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+@media (max-width: 739px) {
+  .l4-budget .bot-seats {
+    grid-template-columns: 1fr;
+  }
+}
+.l4-budget h3 small {
+  font-weight: normal;
   color: var(--muted);
 }
 .bot-seats select {
@@ -680,8 +705,38 @@ dialog:has(.rule-settings) {
 }
 .advice-level button {
   flex: 1;
-  padding: 6px 8px;
+  padding: 6px 3px;
   font-size: 13px;
+}
+.simulation {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #e8c57838;
+  background: #e8c5780c;
+  font-size: 13px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+.inference {
+  margin: 4px 0;
+}
+.inference summary {
+  cursor: pointer;
+  color: var(--gold);
+}
+.inference > div {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.simulation strong,
+.simulation b {
+  color: var(--gold);
+}
+.simulation small {
+  display: block;
+  margin-top: 6px;
 }
 .advice-level button[aria-pressed='true'] {
   background: #e8c5781c;
@@ -757,7 +812,7 @@ dialog:has(.rule-settings) {
 .compare-actions > div,
 .compare-actions button {
   display: grid;
-  grid-template-columns: 1fr 36px 36px 42px;
+  grid-template-columns: 1fr 33px 33px 58px;
   gap: 4px;
   width: 100%;
   text-align: right;
@@ -844,4 +899,134 @@ dialog:has(.rule-settings) {
   form .rule-button {
     margin-bottom: 8px;
   }
+}
+@media (max-height: 790px) and (min-width: 740px) {
+  form:has(.l4-budget) .bot-seats label {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+  .dialog form:has(.l4-budget) h3 {
+    margin-block: 7px;
+  }
+  form:has(.l4-budget) .policies button {
+    padding-block: 6px;
+  }
+}
+
+.match-choice {
+  flex-wrap: wrap;
+}
+.match-choice label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.match-choice input {
+  accent-color: var(--gold);
+}
+.match-choice [role='group'] {
+  display: flex;
+  gap: 4px;
+}
+.match-choice button {
+  width: 108px;
+  height: 32px;
+  border: 1px solid var(--line);
+}
+.match-note {
+  margin: 2px 0 6px;
+  font-size: 13px;
+}
+button.wind-progress {
+  width: 100%;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 8px;
+  background: #e8c5780c;
+  border: 1px solid #e8c57838;
+  color: var(--gold);
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.wind-progress span {
+  margin-left: auto;
+}
+.wind-progress + .mapping {
+  margin-block: 12px;
+}
+dialog:has(.standings), dialog:has(.wind-summary) {
+  width: min(568px, 92vw);
+}
+.wind-summary {
+  padding: 14px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  background: #e8c5780d;
+  border: 1px solid #e8c57838;
+  color: var(--gold);
+}
+.wind-summary strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wind-summary span, .wind-summary small, .standings small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.wind-track {
+  display: flex;
+  gap: 3px;
+  margin: 12px 0 8px;
+}
+.wind-track span {
+  flex: 1;
+  height: 5px;
+  border-radius: 2px;
+  background: #ffffff17;
+}
+.wind-track span:nth-child(4n + 5) {
+  margin-left: 6px;
+}
+.wind-track .done {
+  background: var(--gold);
+}
+.wind-track .current {
+  background: #61b7a6;
+}
+.placement {
+  min-width: 18px;
+  color: var(--gold);
+  text-align: center;
+}
+.scorecard {
+  overflow: auto;
+  max-height: 34vh;
+  margin-bottom: 10px;
+}
+.scorecard table {
+  width: 100%;
+  border-collapse: collapse;
+  color: #d9e1dd;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.scorecard th, .scorecard td {
+  text-align: right;
+  padding: 8px 5px;
+  border-bottom: 1px solid var(--line);
+}
+.scorecard th {
+  background: #142324;
+  color: var(--muted);
+  position: sticky;
+  top: 0;
+}
+.scorecard .gain {
+  color: var(--gold);
 }

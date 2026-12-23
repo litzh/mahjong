@@ -28,7 +28,7 @@ fn study_only_and_invalid_experiments_fail_before_play() {
         ("ruleset", json!("unknown")),
         ("rules", json!({"pi_fan":3})),
         ("rules", Value::Null),
-        ("candidate", json!({"level":4})),
+        ("candidate", json!({"level":5})),
         ("baseline", json!({"level":2,"perception":{"level":5}})),
         ("opponents", json!([{"level":0},{"level":1}])),
         ("opponents", json!([{"level":1},{"level":1},[1]])),
@@ -38,6 +38,7 @@ fn study_only_and_invalid_experiments_fail_before_play() {
         ("wall_seeds", json!([42])),
         ("bot_seed", json!("-1")),
         ("rotation", json!("fixed")),
+        ("match_mode", json!("unknown")),
         ("dealer_schedule", json!("random")),
         ("previous_jin_ding", json!("A")),
         ("workers", json!(0)),
@@ -53,6 +54,76 @@ fn study_only_and_invalid_experiments_fail_before_play() {
             "{field}"
         );
     }
+}
+
+#[test]
+fn wind_pairs_carry_scores_dealer_and_gold_until_sixteen_transfers() {
+    let report = arena::run(&json!({
+        "ruleset":RULESET, "match_mode":"one_wind", "rules":{"dealer_continues":true},
+        "candidate":{"level":1}, "baseline":{"level":1},
+        "opponents":[{"level":1},{"level":1},{"level":1}],
+        "wall_seeds":["4","6"], "bot_seed":"6111", "records":"representative", "workers":2
+    }))
+    .unwrap();
+    let s = &report["summary"];
+    assert_eq!(s["candidate"], s["baseline"]);
+    assert_eq!(s["pairs"], 8);
+    assert_eq!(s["matches"], 16);
+    assert_eq!(s["paired"]["score_unit"], "one_wind");
+    assert_eq!(s["paired"]["ci95"], json!([0., 0.]));
+    assert_eq!(s["games"], s["quality"]["verified_replays"]);
+    assert_eq!(report["records"].as_object().unwrap().len(), 2);
+    let seats = ["A", "B", "C", "D"];
+    let sixths = |p: &Value| p["num"].as_i64().unwrap() * (6 / p["den"].as_i64().unwrap());
+    let mut repeats = 0;
+    let mut gold_seen = false;
+    for (first, group) in report["seeds"].as_array().unwrap().iter().enumerate() {
+        for pair in group["pairs"].as_array().unwrap() {
+            let side = &pair["candidate"];
+            assert_eq!(side["standings"], pair["baseline"]["standings"]);
+            assert!(pair["first_difference"].is_null());
+            let mut balance = [0; 4];
+            let mut turns = 0;
+            let mut previous = Value::Null;
+            for r in side["rounds"].as_array().unwrap() {
+                let dealer = seats[(first + turns) % 4];
+                assert!(turns < 16);
+                assert_eq!(r["deal"]["dealer"], dealer);
+                assert_eq!(r["deal"]["previous_jin_ding"], previous);
+                gold_seen |= !previous.is_null();
+                previous = if r["jin_ding"] == true {
+                    r["winner"].clone()
+                } else {
+                    Value::Null
+                };
+                if r["winner"] == dealer {
+                    repeats += 1;
+                } else {
+                    turns += 1;
+                }
+                for (i, seat) in seats.iter().enumerate() {
+                    balance[i] += sixths(&r["delta"][seat]);
+                }
+            }
+            assert_eq!(turns, 16);
+            assert_eq!(balance.iter().sum::<i64>(), 0);
+            for row in side["standings"].as_array().unwrap() {
+                let i = seats.iter().position(|&seat| row["seat"] == seat).unwrap();
+                assert_eq!(sixths(&row["net"]), balance[i]);
+                assert_eq!(
+                    row["rank"],
+                    1 + balance.iter().filter(|&&v| v > balance[i]).count()
+                );
+                if row["seat"] == pair["target"] {
+                    assert_eq!(row["rank"], side["rank"]);
+                    assert_eq!(row["net"], side["net"]);
+                }
+            }
+        }
+    }
+    assert!(gold_seen && repeats > 0);
+    assert_eq!(s["candidate"]["wind"]["repeats"], repeats);
+    assert_eq!(s["games"], 16 * 16 + 2 * repeats);
 }
 
 #[test]
@@ -285,4 +356,23 @@ fn intermediate_control_preserves_the_level_in_a_mixed_arena() {
     assert_eq!(report["summary"]["quality"]["verified_replays"], 8);
     assert_eq!(report["summary"]["quality"]["diverging_pairs"], 0);
     assert_eq!(report["summary"]["paired"]["mean_delta"], 0.);
+}
+
+#[test]
+fn a_short_l4_budget_reports_the_simulations_and_replays_the_l3_fallback() {
+    let mut params = control();
+    params["wall_seeds"] = json!(["9001"]);
+    params["candidate"] = json!({"level":4,"budget":{"samples":2,"candidates":2,"max_steps":1}});
+    params["baseline"] = json!({"level":3});
+    params["opponents"] = json!([{"level":1},{"level":1},{"level":1}]);
+    params["records"] = json!("none");
+    let result = arena::run(&params).unwrap();
+    assert_eq!(result["status"], "ok");
+    let quality = &result["summary"]["quality"];
+    assert_eq!(quality["verified_replays"], 8);
+    assert_eq!(quality["replay_mismatches"], 0);
+    assert!(quality["simulations"].as_u64().unwrap() > 0);
+    assert!(quality["fallbacks"].as_u64().unwrap() > 0);
+    assert_eq!(quality["diverging_pairs"], 0);
+    assert_eq!(result["summary"]["paired"]["mean_delta"], 0.);
 }

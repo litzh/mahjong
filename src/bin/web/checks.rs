@@ -6,6 +6,7 @@ fn setup(policy: Policy) -> Table {
     Table::new(
         new_id(),
         Settings {
+            match_mode: Default::default(),
             rules: Default::default(),
             seed: "42".into(),
             bot_seed: "".into(),
@@ -49,7 +50,9 @@ fn deterministic_resume_and_replay() {
         assert_eq!(t.archive(), second.archive());
         let orig = t.archive();
         let expected = match policy {
-            Policy::Heuristic | Policy::Intermediate => unreachable!("旧版只有两种随机策略"),
+            Policy::Heuristic | Policy::Intermediate | Policy::MonteCarlo => {
+                unreachable!("旧版只有两种随机策略")
+            }
             Policy::Basic => {
                 "A3w - B7z+ B5z+ B1w CG C6z+ C7z+ C7b - D5z+ D5z+ D5w - A4w - B9b - C1b - \
                 D6w - A9w - B2z - C3t - D4z - A5b - B6t - C7t - D3t - A6b B7b8b \
@@ -182,6 +185,7 @@ fn basic_bot_uses_public_pi_on_first_turn() {
     let mut t = Table::new(
         new_id(),
         Settings {
+            match_mode: Default::default(),
             rules: Default::default(),
             seed: "42".into(),
             bot_seed: "".into(),
@@ -199,6 +203,40 @@ fn basic_bot_uses_public_pi_on_first_turn() {
     assert!(v["events"][3].get("tile").is_none());
 }
 
+fn play_winning_hand(t: &mut Table, first: &str) {
+    t.advance(Some(Action::Discard {
+        tile: serde_json::from_value(json!(first)).unwrap(),
+    }))
+    .unwrap();
+    while !t.ended() {
+        let v = t.snapshot(false).unwrap();
+        let legal = v["legal_actions"].as_array().unwrap();
+        let p = &v["position"];
+        let a = if v["needs_input"] == true {
+            let a = legal
+                .iter()
+                .min_by_key(|a| match a["type"].as_str().unwrap() {
+                    "hu" => 0,
+                    "dian_gang" | "an_gang" | "jia_gang" => 1,
+                    "peng" => 2,
+                    "chi" => 3,
+                    "dan_gang" if a["replace"] == true && a["tile"] != p["lai"] => 4,
+                    "discard" => 5,
+                    "dan_gang" if a["replace"] == true => 6,
+                    _ => 7,
+                })
+                .unwrap();
+            if a["type"] == "hu" {
+                assert_eq!(t.analysis().unwrap()["current"]["can_hu"], true);
+            }
+            Some(serde_json::from_value(a.clone()).unwrap())
+        } else {
+            None
+        };
+        t.advance(a).unwrap();
+    }
+}
+
 #[test]
 fn winning_replay_and_balances_match() {
     // 固定真人首打。即使起手有皮子，庄家也可以先打普通牌。
@@ -210,6 +248,7 @@ fn winning_replay_and_balances_match() {
         let mut t = Table::new(
             new_id(),
             Settings {
+                match_mode: Default::default(),
                 rules: Default::default(),
                 seed: seed.to_string(),
                 bot_seed: "".into(),
@@ -219,37 +258,7 @@ fn winning_replay_and_balances_match() {
             },
         )
         .unwrap();
-        t.advance(Some(Action::Discard {
-            tile: serde_json::from_value(json!(first)).unwrap(),
-        }))
-        .unwrap();
-        while !t.ended() {
-            let v = t.snapshot(false).unwrap();
-            let legal = v["legal_actions"].as_array().unwrap();
-            let p = &v["position"];
-            let a = if v["needs_input"] == true {
-                let a = legal
-                    .iter()
-                    .min_by_key(|a| match a["type"].as_str().unwrap() {
-                        "hu" => 0,
-                        "dian_gang" | "an_gang" | "jia_gang" => 1,
-                        "peng" => 2,
-                        "chi" => 3,
-                        "dan_gang" if a["replace"] == true && a["tile"] != p["lai"] => 4,
-                        "discard" => 5,
-                        "dan_gang" if a["replace"] == true => 6,
-                        _ => 7,
-                    })
-                    .unwrap();
-                if a["type"] == "hu" {
-                    assert_eq!(t.analysis().unwrap()["current"]["can_hu"], true);
-                }
-                Some(serde_json::from_value(a.clone()).unwrap())
-            } else {
-                None
-            };
-            t.advance(a).unwrap();
-        }
+        play_winning_hand(&mut t, first);
         let v = t.snapshot(false).unwrap();
         assert_eq!(v["outcome"]["winner"], "A");
         let out = &v["outcome"];
@@ -309,7 +318,12 @@ fn configured_round_keeps_rules_on_replay_branch_and_next_deal() {
     let mut v2 = saved.clone();
     v2["record"]["replay_version"] = json!(2);
     v2["record"]["steps"] = json!([]);
-    for key in ["lai_allow_over_four", "tui_jin_repair", "tui_jin_stop_hu"] {
+    for key in [
+        "dealer_continues",
+        "lai_allow_over_four",
+        "tui_jin_repair",
+        "tui_jin_stop_hu",
+    ] {
         v2["record"]["initial"]["rules"]
             .as_object_mut()
             .unwrap()
@@ -584,4 +598,140 @@ fn intermediate_archive_keeps_level_distinct_from_the_shared_heuristic_algorithm
     }
     assert_eq!(table.archive(), replay.archive());
     assert_eq!(table.archive()["session"]["players"], *bots);
+}
+
+#[test]
+fn advanced_advice_and_replay_use_only_the_human_view_and_frozen_budget() {
+    let config: Settings = serde_json::from_value(json!({
+        "human":"A","dealer":"A","policy":"monte_carlo","seed":"42","bot_seed":"9"
+    }))
+    .unwrap();
+    let players = serde_json::from_value(json!({
+        "A":{"type":"human"},
+        "B":{"type":"ai","level":4,"perception":{"level":1},"budget":{"samples":2,"candidates":2}},
+        "C":{"type":"ai","level":1},"D":{"type":"ai","level":1}
+    }))
+    .unwrap();
+    let mut t = Table::with_players(new_id(), config, players).unwrap();
+    let before = t.archive();
+    let player = &before["session"]["players"]["B"];
+    assert_eq!(player["budget"]["samples"], 2);
+    assert_eq!(player["budget"]["max_steps"], 256);
+    assert_eq!(player["strategy"], "monte_carlo");
+    assert_eq!(player["version"], 3);
+    for version in [1, 2] {
+        let mut legacy = before.clone();
+        legacy["session"]["players"]["B"]["version"] = json!(version);
+        let old = Table::restore(new_id(), &legacy, None).unwrap();
+        assert_eq!(old.archive(), legacy);
+    }
+    assert!(t.analysis().unwrap().get("advice_l4").is_none());
+    let hint = t.advice_l4().unwrap();
+    assert_eq!(hint["profile"]["level"], 4);
+    assert_eq!(hint["profile"]["version"], 3);
+    assert_eq!(hint["seat"], "A");
+    assert_eq!(hint["search"]["complete_samples"], 8);
+    assert_eq!(t.archive(), before);
+    let mut restored = Table::restore(new_id(), &before, None).unwrap();
+    for step in [
+        Some(Action::DanGang {
+            tile: serde_json::from_value(json!("6z")).unwrap(),
+            replace: false,
+        }),
+        None,
+    ] {
+        t.advance(step.clone()).unwrap();
+        restored.advance(step).unwrap();
+    }
+    assert_eq!(restored.archive(), t.archive());
+    assert_eq!(t.branch(new_id(), 0).unwrap().advice_l4().unwrap(), hint);
+    let mut bad = before;
+    bad["session"]["players"]["B"]
+        .as_object_mut()
+        .unwrap()
+        .remove("budget");
+    assert!(Table::restore(new_id(), &bad, None).is_err());
+}
+
+#[test]
+fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
+    for repeat in [false, true] {
+        let cfg = serde_json::from_value(json!({
+            "human":"A","dealer":"A","policy":"basic","seed":"6","match_mode":"one_wind",
+            "rules":{"dealer_continues":repeat}
+        }))
+        .unwrap();
+        let mut t = Table::new(new_id(), cfg).unwrap();
+        let mut balance = [0i64; 4];
+        let mut turns = 0;
+        let mut previous = Value::Null;
+        let mut hand = 0;
+        loop {
+            hand += 1;
+            let start = t.snapshot(false).unwrap();
+            let dealer = ["A", "B", "C", "D"][turns % 4];
+            assert_eq!(start["position"]["dealer"], dealer);
+            assert_eq!(start["position"]["previous_jin_ding"], previous);
+            assert_eq!(start["session"]["balance"], json!(balance));
+            assert_eq!(start["session"]["round"], hand);
+            assert_eq!(start["competition"]["circle"], turns / 4 + 1);
+            assert_eq!(start["competition"]["dealer_turn"], turns % 4 + 1);
+            assert_eq!(start["competition"]["finished"], false);
+            assert!(t.next(new_id()).is_err());
+            if hand == 1 {
+                play_winning_hand(&mut t, "2w");
+            }
+            while !t.ended() {
+                let v = t.snapshot(false).unwrap();
+                t.advance(action(&v)).unwrap();
+            }
+            let end = t.snapshot(false).unwrap();
+            let out = &end["outcome"];
+            let keep = repeat && out["winner"] == dealer;
+            assert_eq!(out["next_dealer"] == dealer, keep);
+            turns += usize::from(!keep);
+            previous = out["previous_jin_ding"].clone();
+            assert_eq!(end["competition"]["rotations"], turns);
+            assert_eq!(end["competition"]["finished"], turns == 16);
+            for (i, s) in ["A", "B", "C", "D"].into_iter().enumerate() {
+                let q = &out["delta"][s];
+                balance[i] += q["num"].as_i64().unwrap() * (6 / q["den"].as_i64().unwrap());
+                let row = end["competition"]["standings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["seat"] == s)
+                    .unwrap();
+                let net = &row["net"];
+                assert_eq!(
+                    net["num"].as_i64().unwrap() * (6 / net["den"].as_i64().unwrap()),
+                    balance[i]
+                );
+            }
+            let saved = t.archive();
+            t = Table::restore(new_id(), &saved, None).unwrap();
+            let restored = t.snapshot(false).unwrap();
+            assert_eq!(restored["competition"], end["competition"]);
+            if turns == 16 {
+                assert_eq!(t.next(new_id()).err().unwrap()["code"], "MATCH_ENDED");
+                assert_eq!(hand > 16, repeat);
+                let before = t.branch(new_id(), 0).unwrap().snapshot(false).unwrap();
+                assert_eq!(before["competition"], start["competition"]);
+                assert_eq!(before["session"], start["session"]);
+                let mut corrupt = saved.clone();
+                corrupt["session"]["history"][0]["dealer"] = json!("C");
+                assert!(Table::restore(new_id(), &corrupt, None).is_err());
+                let mut missing = saved;
+                missing["session"]["history"].as_array_mut().unwrap().pop();
+                assert!(Table::restore(new_id(), &missing, None).is_err());
+                break;
+            }
+            t = t.next(new_id()).unwrap();
+            let next = t.snapshot(false).unwrap();
+            let recorded = &next["session"]["history"][hand - 1];
+            assert_eq!(recorded["dealer"], dealer);
+            assert_eq!(recorded["winner"], out["winner"]);
+            assert_eq!(recorded["delta"], out["delta"]);
+        }
+    }
 }

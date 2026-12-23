@@ -2,10 +2,14 @@
 mod basic;
 mod heuristic;
 pub mod perception;
+mod sampling;
+pub(crate) mod simulation;
 #[cfg(feature = "web")]
 pub(crate) use heuristic::overview;
 pub use heuristic::{Facts, Term};
 use perception::{Memory, Observation, Perception};
+pub use sampling::Signal;
+pub use simulation::policy::{Budget, Estimate, Search};
 
 use crate::{Result, invalid, model::*, tiles};
 use serde::{Deserialize, Serialize};
@@ -22,9 +26,17 @@ pub enum Strategy {
     Basic,
     Heuristic,
     Intermediate,
+    MonteCarlo,
 }
 
 impl Strategy {
+    fn current_version(self) -> u32 {
+        match self {
+            Self::MonteCarlo => 3,
+            _ => 1,
+        }
+    }
+
     // Web 的整桌预设和 Rust 枚举区分难度。协议中的 strategy 表示算法族。
     fn algorithm(self) -> Self {
         match self {
@@ -39,19 +51,27 @@ impl Strategy {
 #[serde(try_from = "Preset", into = "Preset")]
 pub struct Profile {
     pub strategy: Strategy,
+    pub version: u32,
     pub perception: Perception,
+    pub budget: Budget,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preset {
     level: u8,
-    #[serde(default, deserialize_with = "strategy")]
+    #[serde(
+        default,
+        deserialize_with = "simulation::policy::read_budget",
+        skip_serializing_if = "Option::is_none"
+    )]
+    budget: Option<Budget>,
+    #[serde(default, deserialize_with = "provided")]
     strategy: Option<Strategy>,
     #[serde(default = "balanced")]
     style: String,
-    #[serde(default = "version")]
-    version: u32,
+    #[serde(default, deserialize_with = "provided")]
+    version: Option<u32>,
     #[serde(
         default,
         deserialize_with = "perception::read",
@@ -59,16 +79,13 @@ struct Preset {
     )]
     perception: Perception,
 }
-fn strategy<'de, D: serde::Deserializer<'de>>(
+fn provided<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
-) -> std::result::Result<Option<Strategy>, D::Error> {
-    Strategy::deserialize(d).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 fn balanced() -> String {
     "balanced".into()
-}
-fn version() -> u32 {
-    VERSION
 }
 impl TryFrom<Preset> for Profile {
     type Error = &'static str;
@@ -78,9 +95,17 @@ impl TryFrom<Preset> for Profile {
             1 => Strategy::Basic,
             2 => Strategy::Heuristic,
             3 => Strategy::Intermediate,
-            _ => return Err("仅支持 L0 至 L3"),
+            4 => Strategy::MonteCarlo,
+            _ => return Err("仅支持 L0 至 L4"),
         };
-        if p.version != VERSION
+        if let Some(budget) = p.budget {
+            if strategy != Strategy::MonteCarlo {
+                return Err("仅 L4 支持模拟预算");
+            }
+            budget.validate()?;
+        }
+        let version = p.version.unwrap_or_else(|| strategy.current_version());
+        if !(1..=strategy.current_version()).contains(&version)
             || p.style != "balanced"
             || p.strategy.is_some_and(|s| s != strategy.algorithm())
         {
@@ -88,7 +113,9 @@ impl TryFrom<Preset> for Profile {
         }
         Ok(Self {
             strategy,
+            version,
             perception: p.perception,
+            budget: p.budget.unwrap_or_default(),
         })
     }
 }
@@ -96,7 +123,9 @@ impl From<Profile> for Preset {
     fn from(
         Profile {
             strategy,
+            version,
             perception,
+            budget,
         }: Profile,
     ) -> Self {
         Self {
@@ -105,10 +134,12 @@ impl From<Profile> for Preset {
                 Strategy::Basic => 1,
                 Strategy::Heuristic => 2,
                 Strategy::Intermediate => 3,
+                Strategy::MonteCarlo => 4,
             },
             strategy: Some(strategy.algorithm()),
+            budget: (strategy == Strategy::MonteCarlo).then_some(budget),
             style: balanced(),
-            version: VERSION,
+            version: Some(version),
             perception,
         }
     }
@@ -165,6 +196,8 @@ pub enum Reason {
     AssistOpponent,
     ReduceClosedLoss,
     BelowCutoff,
+    MonteCarlo,
+    SimulationFallback,
 }
 impl Reason {
     fn random_priority(self) -> u8 {
@@ -187,6 +220,8 @@ pub struct Candidate {
     pub score: Option<f64>,
     pub reasons: Vec<Reason>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Estimate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub facts: Option<Facts>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terms: Vec<Term>,
@@ -204,6 +239,8 @@ pub struct Evaluation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observation: Option<Memory>,
     pub candidates: Vec<Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<Search>,
 }
 
 impl Candidate {
@@ -214,6 +251,7 @@ impl Candidate {
             weight: 0,
             score: None,
             reasons: vec![],
+            estimate: None,
             facts: None,
             terms: vec![],
             win: None,
@@ -225,7 +263,9 @@ impl Profile {
     pub fn new(strategy: Strategy) -> Self {
         Self {
             strategy,
+            version: strategy.current_version(),
             perception: Perception::FULL,
+            budget: Budget::default(),
         }
     }
 
@@ -240,8 +280,10 @@ impl Profile {
         if actions.contains(&Action::Hu) {
             return Ok(());
         }
-        if self.strategy.algorithm() == Strategy::Heuristic
-            && p.wall_left.is_none()
+        if matches!(
+            self.strategy.algorithm(),
+            Strategy::Heuristic | Strategy::MonteCarlo
+        ) && p.wall_left.is_none()
             && heuristic::needs_wall(p, s, actions)?
         {
             missing.push("wall_left".into());
@@ -254,6 +296,14 @@ impl Profile {
 
     /// 只评价给定的候选，保持引擎原有顺序。L0、L1 在最高优先级内等概率抽取。
     pub fn evaluate(self, input: &DecisionInput<'_>) -> Result<Evaluation> {
+        self.evaluate_seeded(input, "0")
+    }
+
+    /// L4 从机器人种子派生独立的采样流。其余策略只在 select 时使用种子。
+    pub fn evaluate_seeded(self, input: &DecisionInput<'_>, bot_seed: &str) -> Result<Evaluation> {
+        if !(1..=self.strategy.current_version()).contains(&self.version) {
+            return Err(invalid("不支持的策略版本"));
+        }
         if input.position.seat() != Some(input.seat) {
             return Err(invalid("策略座位与局面视角不符"));
         }
@@ -264,7 +314,18 @@ impl Profile {
             .cloned()
             .map(Candidate::new)
             .collect();
+        let mut search = None;
         match self.strategy {
+            Strategy::MonteCarlo => {
+                heuristic::evaluate(&observed, &mut candidates, true)?;
+                search = simulation::policy::evaluate(
+                    self,
+                    &observed,
+                    &mut candidates,
+                    input.rev,
+                    bot_seed,
+                )?;
+            }
             Strategy::Heuristic | Strategy::Intermediate => heuristic::evaluate(
                 &observed,
                 &mut candidates,
@@ -295,6 +356,7 @@ impl Profile {
             seat: input.seat,
             profile: self,
             observation: observed.memory,
+            search,
             candidates,
         })
     }

@@ -115,18 +115,32 @@ impl Game {
             rivers: per_seat(|_| vec![]),
             ..Default::default()
         };
-        let mut g = Self {
+        let mut g = Self::from_board(id, initial, board, hands, wall[54..].to_vec().into());
+        g.actor = Some(dealer);
+        g.emit(json!({"type":"started","dealer":dealer,"dice":g.initial["dice"],"wall_left":g.wall.len(),"private":g.hands}));
+        g.emit(json!({"type":"indicator","indicator":map.indicator,"pi":map.pi,"lai":map.lai}));
+        Ok(g)
+    }
+
+    fn from_board(
+        id: String,
+        initial: Value,
+        board: Position,
+        hands: Seats<Vec<Tile>>,
+        wall: VecDeque<Tile>,
+    ) -> Self {
+        Self {
             id,
             rev: 0,
             initial,
-            wall: wall[54..].to_vec().into(),
-            map,
+            wall,
+            map: board.mapping().expect("已亮指示牌"),
             board,
             hands,
             guo_shui: Seats::new(),
             drawn: None,
             phase: Phase::Turn,
-            actor: Some(dealer),
+            actor: None,
             sea: 0,
             steps: vec![],
             events: vec![],
@@ -136,14 +150,71 @@ impl Game {
             winning_shape: None,
             obligations: Obligations::default(),
             interim_paid: BTreeSet::new(),
+        }
+    }
+
+    // 仅从已采样的数据构造新状态机。不能携带真实对局的历史、种子、牌墙或待响应意图。
+    pub(crate) fn from_sample(
+        p: Position,
+        hands: Seats<Vec<Tile>>,
+        wall: VecDeque<Tile>,
+        sea: u8,
+    ) -> Result<Self> {
+        let seat = p.seat().ok_or_else(|| invalid("采样局面缺少座位"))?;
+        let board = Position {
+            viewer: "public".into(),
+            ruleset: p.ruleset,
+            rules: p.rules,
+            replay_version: p.replay_version,
+            dealer: p.dealer,
+            previous_jin_ding: p.previous_jin_ding,
+            indicator: p.indicator,
+            pi: p.pi,
+            lai: p.lai,
+            pending: p.pending,
+            melds: p.melds,
+            singles: p.singles,
+            rivers: p.rivers,
+            ..Default::default()
         };
-        g.emit(json!({"type":"started","dealer":dealer,"dice":g.initial["dice"],"wall_left":g.wall.len(),"private":g.hands}));
-        g.emit(json!({"type":"indicator","indicator":map.indicator,"pi":map.pi,"lai":map.lai}));
+        let mut g = Self::from_board("simulation".into(), Value::Null, board, hands, wall);
+        g.actor = p.actor;
+        g.phase = p.phase.ok_or_else(|| invalid("采样局面缺少阶段"))?;
+        g.drawn = p.drawn;
+        g.sea = sea;
+        if let Some(limit) = p.guo_shui {
+            g.guo_shui.insert(seat, limit);
+        }
+        g.obligations
+            .rain_done
+            .extend(p.xia_yu_done.into_iter().map(|s| (seat, s)));
+        for target in p.xia_yu_missed {
+            g.obligations.missed.entry(target).or_default().insert(seat);
+        }
+        if p.tui_jin_missed {
+            g.obligations.missed_push.insert(seat);
+            if p.tui_jin_pending || !p.rules.tui_jin_repair {
+                g.obligations.tui_jin.insert(seat);
+            }
+        }
+        // 已经结过的七皮、十杠只占名额，模拟净分从本次决策开始。
+        for s in SEATS {
+            let (pi, gangs) = g.board.gang_counts(s);
+            if pi >= 7 || gangs >= 10 {
+                g.interim_paid.insert(s);
+            }
+        }
+        if !g.conserved() {
+            return Err(error("SAMPLE_CONFLICT", "采样后牌张不守恒"));
+        }
         Ok(g)
     }
     fn emit(&mut self, mut e: Value) {
         e["rev"] = json!(self.rev);
         self.events.push(e)
+    }
+    pub(crate) fn remaining(&self) -> usize {
+        self.wall.len()
     }
     pub fn ended(&self) -> bool {
         self.phase == Phase::Ended
@@ -185,6 +256,13 @@ impl Game {
             p.hand = Some(self.hands[&s].clone());
             p.guo_shui = self.guo_shui.get(&s).cloned();
             p.tui_jin_missed = self.obligations.missed_push.contains(&s);
+            p.tui_jin_pending = p.tui_jin_missed && self.obligations.tui_jin.contains(&s);
+            p.xia_yu_missed = self
+                .obligations
+                .missed
+                .iter()
+                .filter_map(|(&target, missed)| missed.contains(&s).then_some(target))
+                .collect();
             p.xia_yu_done = self
                 .obligations
                 .rain_done
@@ -197,17 +275,21 @@ impl Game {
         }
         p
     }
-    #[cfg(feature = "web")]
-    pub(crate) fn push_pending(&self, seat: Seat) -> bool {
-        !self.board.legacy() && self.obligations.tui_jin.contains(&seat)
-    }
-    pub fn evaluate(&self, seat: Seat, profile: ai::Profile) -> Result<ai::Evaluation> {
-        profile.evaluate(&ai::DecisionInput {
-            seat,
-            rev: self.rev,
-            position: &self.position(Some(seat)),
-            legal_actions: &self.legal(seat),
-        })
+    pub fn evaluate(
+        &self,
+        seat: Seat,
+        profile: ai::Profile,
+        bot_seed: &str,
+    ) -> Result<ai::Evaluation> {
+        profile.evaluate_seeded(
+            &ai::DecisionInput {
+                seat,
+                rev: self.rev,
+                position: &self.position(Some(seat)),
+                legal_actions: &self.legal(seat),
+            },
+            bot_seed,
+        )
     }
     pub fn view(&self, who: Option<Seat>) -> Value {
         let p = self.position(who);
@@ -460,7 +542,7 @@ impl Game {
             score::fraction(units, 6)
         });
         let result = json!({"kind":if winner.is_some(){"hu"}else{"huang_zhuang"},"winner":winner,"source":source,
-            "entries":self.entries,"delta":delta,"next_dealer":self.board.dealer.unwrap().next(),"previous_jin_ding":prev});
+            "entries":self.entries,"delta":delta,"next_dealer":self.board.rules.next_dealer(self.board.dealer.unwrap(), winner),"previous_jin_ding":prev});
         self.phase = Phase::Ended;
         self.guo_shui.clear();
         self.actor = None;
@@ -779,6 +861,11 @@ impl Game {
             // 存档必须自包含，缺字段时不能默默使用本机默认值。
             let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
             if initial["rules"] != json!(rules) {
+                return Err(bad());
+            }
+        } else if r["replay_version"] == 3 {
+            let rules: Rules = parse(&initial["rules"]).map_err(|_| bad())?;
+            if initial["rules"] != rules.v3_fields() {
                 return Err(bad());
             }
         } else if r["replay_version"] == 2 {

@@ -1,6 +1,8 @@
-//! 独立单副配对实验。只共享配置，不读写调用方当前的牌局。
+//! 单副或一风配对实验。只共享配置，不读写调用方当前的牌局。
 mod runner;
+mod series;
 mod stats;
+use series::Arm;
 
 use crate::{
     ai::{self, Profile},
@@ -27,6 +29,8 @@ enum Records {
 #[serde(deny_unknown_fields)]
 struct Config {
     ruleset: String,
+    #[serde(default, skip_serializing_if = "competition::MatchMode::free")]
+    match_mode: competition::MatchMode,
     #[serde(default, deserialize_with = "Rules::read_object")]
     rules: Rules,
     candidate: Profile,
@@ -112,9 +116,9 @@ impl Config {
 #[derive(Serialize)]
 struct Pair {
     target: Seat,
-    candidate: runner::Round,
-    baseline: runner::Round,
-    delta: stats::Points,
+    candidate: Arm,
+    baseline: Arm,
+    delta: score::Points,
     first_difference: Option<Value>,
 }
 
@@ -160,35 +164,10 @@ fn group(config: &Config, index: usize) -> Result<Batch> {
     let mut pairs = Vec::with_capacity(4);
     let mut units = 0;
     for target in SEATS {
-        let mut play = |arm, profile| {
-            runner::play(config, index, target, arm, profile, &mut times).map_err(|err| {
-                json!({"wall_seed":wall_seed,"dealer":dealer,"target":target,
-                    "arm":arm,"failure":err})
-            })
-        };
-        let (candidate, left) = play("candidate", config.candidate)?;
-        let (baseline, right) = play("baseline", config.baseline)?;
-        let first_difference = runner::first_difference(&left, &right, target);
-        if config.candidate == config.baseline && left != right {
-            return Err(
-                json!({"wall_seed":wall_seed,"dealer":dealer,"target":target,
-                "failure":{"code":"SELF_MISMATCH","first_difference":first_difference,"candidate":left,"baseline":right}}),
-            );
-        }
-        let delta = stats::Points(candidate.net.0 - baseline.net.0);
-        units += delta.0;
-        samples.add(
-            config.records,
-            delta.0.abs(),
-            BTreeMap::from([(candidate.id.clone(), left), (baseline.id.clone(), right)]),
-        );
-        pairs.push(Pair {
-            target,
-            candidate,
-            baseline,
-            delta,
-            first_difference,
-        });
+        let (pair, records) = series::play_pair(config, index, target, &mut times)?;
+        units += pair.delta.0;
+        samples.add(config.records, pair.delta.0.abs(), records);
+        pairs.push(pair);
     }
     let group = Group {
         wall_seed: wall_seed.clone(),
@@ -203,7 +182,7 @@ fn group(config: &Config, index: usize) -> Result<Batch> {
     })
 }
 
-/// 与 study 模式的 arena.run 共用。只统计完整的八副组，失败时保留现场。
+/// 与 study 模式的 arena.run 共用。只统计完整的八场组，失败时保留现场。
 pub fn run(params: &Value) -> Result<Value> {
     let cfg = Config::read(params)?;
     let versions = json!({"arena":1,"engine":env!("CARGO_PKG_VERSION"),"bot":ai::VERSION,
@@ -258,7 +237,11 @@ pub fn run(params: &Value) -> Result<Value> {
             }
         }
     }
-    let summary = stats::summarize(&groups, &cfg.bot_seed, &failures)?;
+    let mut summary = stats::summarize(&groups, &cfg.bot_seed, &failures)?;
+    if !cfg.match_mode.free() {
+        summary["matches"] = json!(groups.len() * 8);
+        summary["paired"]["score_unit"] = json!("one_wind");
+    }
     let status = match (failures.is_empty(), groups.is_empty()) {
         (true, _) => "ok",
         (false, true) => "failed",

@@ -3,9 +3,9 @@ import type { Rules } from './Rules'
 export const seats = ['A', 'B', 'C', 'D'] as const
 export type Seat = (typeof seats)[number]
 export type BySeat<T> = Record<Seat, T>
-export const policyName = { uniform: '完全随机', basic: '基础随机', heuristic: '初级 AI', intermediate: '中级 AI' }
+export const policyName = { uniform: '完全随机', basic: '基础随机', heuristic: '初级 AI', intermediate: '中级 AI', monte_carlo: '高级 AI' }
 export type Policy = keyof typeof policyName
-export const levels = { uniform: 0, basic: 1, heuristic: 2, intermediate: 3 } as const
+export const levels = { uniform: 0, basic: 1, heuristic: 2, intermediate: 3, monte_carlo: 4 } as const
 export type Perception = {
   discard_owner_memory: number | null
   discard_order_memory: number | null
@@ -13,13 +13,18 @@ export type Perception = {
   meld_source_memory: number | null
   wall: { mode: 'exact' | 'stage' | 'unknown' } | { mode: 'bucket'; size: number }
 }
+export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断' } as const
+export type Budget = { samples: number; candidates: number; max_steps: number }
 export type Players = BySeat<{ type: 'human' } | {
   type: 'ai'
-  strategy: 'uniform' | 'basic' | 'heuristic'
-  level: 0 | 1 | 2 | 3
+  strategy: 'uniform' | 'basic' | 'heuristic' | 'monte_carlo'
+  level: 0 | 1 | 2 | 3 | 4
+  version: keyof typeof rolloutNames
+  budget?: Budget
   perception?: Perception
 }>
 export type Config = {
+  match_mode?: 'free' | 'one_wind'
   rules?: Rules
   human: Seat
   dealer: Seat
@@ -52,6 +57,7 @@ export type Outcome = {
   source?: { type: string; from?: Seat }
   entries: Entry[]
   delta: BySeat<Fraction>
+  previous_jin_ding: Seat | null
   next_dealer: Seat
 }
 export type GameEvent = {
@@ -89,7 +95,23 @@ type Position = {
   drawn?: { tile: string; source: string }
   pending?: { from: Seat; tile: string }
 }
+export type HandResult = {
+  dealer: Seat
+  winner: Seat | null
+  jin_ding: boolean
+  delta: BySeat<Fraction>
+}
+export type Competition = {
+  circle: number
+  dealer_turn: number
+  repeats: number
+  rotations: number
+  total_rotations: number
+  finished: boolean
+  standings: { seat: Seat; rank: number; net: Fraction }[]
+}
 export type Table = {
+  competition?: Competition
   game_id: string
   rev: number
   default_rules: Rules
@@ -110,7 +132,7 @@ export type Table = {
     patterns: string[]
     replacements: { tile: string; as: string }[] | null
   }
-  session: { config: Config; players: Players; round: number; balance: number[]; previous: Seat | null }
+  session: { history?: HandResult[]; config: Config; players: Players; round: number; balance: number[]; previous: Seat | null }
 }
 // L2、L3 的存档共享 heuristic 算法，按等级还原整桌和分座选项。
 export function seatPolicy(p: Extract<Players[Seat], { type: 'ai' }>): Policy {
@@ -141,7 +163,7 @@ export function seatStrategy(t: Table, s: Seat) {
   const p = t.session.players[s]
   if (p.type === 'human') return '我'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
-  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知'
+  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + p.budget.samples + ' 组模拟 · ' + rolloutNames[p.version] : '')
 }
 export type Judgment = {
   can_hu: boolean | null
@@ -180,11 +202,45 @@ export type Candidate = {
   reasons: string[]
   terms?: { code: string; value: number; points: number }[]
   facts?: Progress
+  estimate?: {
+    rank: number
+    mean_net: number
+    repeat?: { rate: number; mean_current: number; mean_extra: number }
+    ci95: [number, number] | null
+    attack: { hu: { rate: number } }
+    defense: { dian_pao: { rate: number } }
+  }
+}
+export type Evaluation = {
+  profile: { version: keyof typeof rolloutNames }
+  candidates: Candidate[]
+  search?: {
+    inference?: Partial<BySeat<{
+      known_discards: number
+      read_weight: number
+      open_melds: number
+      qing_suit: 'w' | 'b' | 't' | null
+      peng_peng: boolean
+      jiang_yi_se: boolean
+      feng_yi_se: boolean
+    }>>
+    baseline: Action
+    leader: Action | null
+    compared_to: Action | null
+    candidates: number
+    complete_samples: number
+    repeat_simulations?: number
+    fallback: 'incomplete_position' | 'step_limit' | null
+    mean_delta: number | null
+    ci95: [number, number] | null
+    evidence: string
+  }
 }
 export type Analysis = {
   progress: Progress
-  advice?: { candidates: Candidate[] }
-  advice_l3?: { candidates: Candidate[] }
+  advice?: Evaluation
+  advice_l3?: Evaluation
+  advice_l4?: Evaluation
   counts: Record<string, { unseen: number }>
   options?: { action: Action; waits: Wait[] }[]
   waits?: Wait[]

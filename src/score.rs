@@ -4,8 +4,112 @@ use crate::{
     shape::Shapes,
     tiles::{RED, Tile},
 };
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+#[derive(Deserialize)]
+struct Rational {
+    num: i64,
+    den: i64,
+}
+
+/// 单位为六分之一分。
+#[derive(Copy, Clone, Deserialize, Debug, PartialEq, Eq)]
+#[serde(try_from = "Rational")]
+pub(crate) struct Points(pub i64);
+
+impl TryFrom<Rational> for Points {
+    type Error = &'static str;
+    fn try_from(q: Rational) -> std::result::Result<Self, Self::Error> {
+        if q.den <= 0 || 6 % q.den != 0 {
+            return Err("结算分母须整除 6");
+        }
+        q.num.checked_mul(6 / q.den).map(Self).ok_or("结算越界")
+    }
+}
+impl Serialize for Points {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let factor = [6, 3, 2, 1].into_iter().find(|v| self.0 % v == 0).unwrap();
+        json!({"num":self.0/factor,"den":6/factor}).serialize(s)
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Outcome {
+    pub kind: &'static str,
+    pub winner: Option<Seat>,
+    pub source: Option<Source>,
+    pub delta: Seats<Points>,
+    // 评测和模拟共用同一座位的结算口径。模拟明细仍只输出四家最终净分。
+    #[serde(skip)]
+    pub target: SeatResult,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SeatResult {
+    #[serde(skip)]
+    pub seat: Seat,
+    pub winner: Option<Seat>,
+    pub source: Option<Source>,
+    pub jin_ding: bool,
+    pub net: Points,
+    pub hu_delta: Points,
+    pub liability: Vec<Value>,
+}
+
+impl Outcome {
+    // 评测与模拟只计一次终局净额。保留结算摘要，排除明细及终局亮手。
+    pub(crate) fn read(result: &Value, seat: Seat) -> crate::Result<Self> {
+        let delta: Seats<Points> = crate::parse(&result["delta"])?;
+        if delta.len() != 4 || delta.values().map(|p| p.0).sum::<i64>() != 0 {
+            return Err(crate::error("UNBALANCED", "四家结算不守恒"));
+        }
+        let winner: Option<Seat> = crate::parse(&result["winner"])?;
+        let source: Option<Source> = crate::parse(&result["source"])?;
+        let kind = if winner.is_some() {
+            "hu"
+        } else {
+            "huang_zhuang"
+        };
+        let hu = result["entries"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|e| e["kind"] == "hu"));
+        if result["kind"] != kind
+            || winner.is_some() != source.is_some()
+            || winner.is_some() != hu.is_some()
+        {
+            return Err(crate::error("INVALID_OUTCOME", "和牌记录与结算不一致"));
+        }
+        let mut target = SeatResult {
+            seat,
+            winner,
+            source,
+            net: delta[&seat],
+            hu_delta: Points(0),
+            jin_ding: false,
+            liability: vec![],
+        };
+        if let Some(entry) = hu {
+            target.hu_delta = crate::parse(&entry["delta"][seat.name()])?;
+            target.jin_ding = entry["jin_ding"] == true;
+            target.liability = entry["liability"]
+                .as_array()
+                .ok_or_else(|| crate::error("INVALID_OUTCOME", "缺少承包记录"))?
+                .iter()
+                .filter(|l| l["seat"] == seat.name())
+                .cloned()
+                .collect();
+        }
+        Ok(Self {
+            kind,
+            winner,
+            source,
+            delta,
+            target,
+        })
+    }
+}
 
 pub(crate) fn base(fan: u32) -> i32 {
     match fan {
@@ -492,6 +596,26 @@ mod tests {
     use super::*;
     use crate::model::Seat::*;
     use crate::tiles::RED;
+    #[test]
+    fn fractional_points_stay_exact() {
+        let cases = [
+            (0, 1, 0),
+            (1, 6, 1),
+            (-2, 3, -4),
+            (5, 2, 15),
+            (-50, 1, -300),
+        ];
+        for (num, den, units) in cases {
+            let q = json!({"num":num,"den":den});
+            let points: Points = crate::parse(&q).unwrap();
+            assert_eq!(points, Points(units));
+            assert_eq!(json!(points), q);
+        }
+        for den in [0, 4, -2] {
+            assert!(crate::parse::<Points>(&json!({"num":1,"den":den})).is_err());
+        }
+    }
+
     #[test]
     fn r14_r18_exact_payments() {
         let delta = distribute(

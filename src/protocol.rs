@@ -130,7 +130,7 @@ impl Engine {
         if !self.study
             && matches!(
                 method,
-                "replay.load" | "case.list" | "case.run" | "arena.run"
+                "replay.load" | "case.list" | "case.run" | "arena.run" | "ai.simulate"
             )
         {
             return Err(denied());
@@ -156,6 +156,7 @@ impl Engine {
                 Ok(summary)
             }
             "ai.decide" | "ai.evaluate" => advice::request(self.game.as_ref(), method, p),
+            "ai.simulate" => advice::simulate(self.game.as_ref(), p),
             "arena.run" => arena::run(p),
             "game.view" | "game.events" | "game.act" | "game.resolve" | "game.random_action"
             | "replay.export" => {

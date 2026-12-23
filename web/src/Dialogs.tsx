@@ -4,6 +4,7 @@ import {
   type Config,
   type Entry,
   type BySeat,
+  type Budget,
   type Perception,
   type Players,
   type Policy,
@@ -16,6 +17,7 @@ import {
   names,
   player,
   policyName,
+  rolloutNames,
   points,
   score,
   samePerception,
@@ -25,20 +27,22 @@ import {
   tileName,
   wind,
 } from './model'
+import { CompetitionSummary, Scorecard } from './Competition'
 import { Mascot, Tile } from './Art'
 
 import { RuleButton, RuleSettings } from './Rules'
 import { PerceptionSettings } from './Perception'
 
-export type ModalKind = 'rules' | 'new' | 'files' | 'result' | null
+export type ModalKind = 'rules' | 'new' | 'files' | 'result' | 'standings' | null
 export type Recent = { id: string; at: number; config: Config; players?: Players; round: number; rev: number; ended: boolean }
 type Run = (op: string, params: object) => void
 const strategies = Object.keys(levels) as Policy[]
 const descriptions: Record<Policy, string> = {
   uniform: '等概率选动作，可能过和。',
-  basic: '有和必和，补皮留癞，兼顾推金与下雨。',
+  basic: '补皮留癞，兼顾推金与下雨。',
   heuristic: '比较向听和进张，考虑开口与补牌。',
   intermediate: '比较做牌收益，防点炮和承包。',
+  monte_carlo: '模拟多种出法，比较终局净分。',
 }
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -81,6 +85,15 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       return [s, (p.type === 'ai' && p.perception) || presets[4]]
     })) as BySeat<Perception>,
   )
+  type Simulation = { version: number; budget: Budget }
+  const [simulations, setSimulations] = useState<BySeat<Simulation>>(() =>
+    Object.fromEntries(seats.map((s) => {
+      const p = t.session.players[s]
+      return [s, p.type === 'ai' && p.budget
+        ? { version: p.version, budget: p.budget }
+        : { version: 3, budget: { samples: 8, candidates: 3, max_steps: 256 } }]
+    })) as BySeat<Simulation>,
+  )
   const [policies, setPolicies] = useState<BySeat<Policy>>(() =>
     Object.fromEntries(seats.map((s) => {
       const p = t.session.players[s]
@@ -96,6 +109,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
   function changeSeat(s: Seat) {
     // 换座时，被替换的机器人随之换到原来的真人座位。
     setPolicies({ ...policies, [cfg.human]: policies[s], [s]: policies[cfg.human] })
+    setSimulations({ ...simulations, [cfg.human]: simulations[s], [s]: simulations[cfg.human] })
     setMemory({ ...memory, [cfg.human]: memory[s], [s]: memory[cfg.human] })
     set({ ...cfg, human: s })
   }
@@ -119,7 +133,10 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       onSubmit={(e) => {
         e.preventDefault()
         const players = Object.fromEntries(seats.map((s) => [
-          s, s === cfg.human ? { type: 'human' } : { type: 'ai', level: levels[policies[s]], perception: memory[s] },
+          s, s === cfg.human ? { type: 'human' } : {
+            type: 'ai', level: levels[policies[s]], perception: memory[s],
+            ...(policies[s] === 'monte_carlo' && simulations[s]),
+          },
         ]))
         run('new', { config: { ...cfg, policy: common ?? cfg.policy }, players })
       }}
@@ -166,6 +183,51 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
             </label>
           ))}
         </div>
+      )}
+      {bots.some((s) => policies[s] === 'monte_carlo') && (
+        <div className="l4-budget">
+          <h3>模拟打法与组数 <small>持牌推断根据弃牌和副露分牌，后续用牌形攻防。组数越多耗时越长。</small></h3>
+          <div className="bot-seats">
+            {bots.filter((s) => policies[s] === 'monte_carlo').map((s) => {
+              const { version, budget } = simulations[s]
+              return (
+                <div key={s} className="rollout-settings">
+                  <span>{wind(s)}家</span>
+                  <select
+                    aria-label={wind(s) + '家模拟打法'}
+                    value={version}
+                    onChange={(e) => setSimulations({ ...simulations, [s]: { version: Number(e.target.value), budget } })}
+                  >
+                    {([3, 2, 1] as const).map((n) => <option key={n} value={n}>{rolloutNames[n]}</option>)}
+                  </select>
+                  <select
+                    aria-label={wind(s) + '家模拟组数'}
+                    value={budget.samples}
+                    onChange={(e) => setSimulations({ ...simulations, [s]: { version, budget: { ...budget, samples: Number(e.target.value) } } })}
+                  >
+                    {[...new Set([4, 8, 16, 32, budget.samples])].sort((a, b) => a - b)
+                      .filter((n) => n * budget.max_steps * budget.candidates <= 32768)
+                      .map((n) => <option key={n} value={n}>{n} 组</option>)}
+                  </select>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      <div className="row match-choice">
+        <h3>赛制</h3>
+        <label><input type="checkbox" checked={cfg.rules.dealer_continues}
+          onChange={(e) => set({ ...cfg, rules: { ...cfg.rules, dealer_continues: e.target.checked } })} />
+          庄家和牌连庄
+        </label>
+        <div role="group" aria-label="赛制">
+          <button type="button" aria-pressed={cfg.match_mode !== 'one_wind'} onClick={() => set({ ...cfg, match_mode: 'free' })}>自由对局</button>
+          <button type="button" aria-pressed={cfg.match_mode === 'one_wind'} onClick={() => set({ ...cfg, match_mode: 'one_wind' })}>一风赛</button>
+        </div>
+      </div>
+      {cfg.match_mode === 'one_wind' && (
+        <p className="match-note">四圈共 16 庄，{cfg.rules.dealer_continues ? '连庄不推进庄次，荒庄轮庄' : '每副轮庄'}。从 0 分开始，允许负分，按总分排名。</p>
       )}
       {(['human', 'dealer'] as const).map((field) => (
         <div key={field} className="row field">
@@ -288,7 +350,7 @@ export function Archives({
           <button key={g.id} onClick={() => run('resume', { id: g.id })}>
             <span>
               <b>
-                {wind(g.config.human)}家 · 第 {g.round} 副 · {g.ended ? '已结束' : '第 ' + g.rev + ' 步'}
+                {wind(g.config.human)}家 · {g.config.match_mode === 'one_wind' && '一风赛 · '}第 {g.round} 副 · {g.ended ? '已结束' : '第 ' + g.rev + ' 步'}
               </b>
               <code>
                 {strategySummary(g)} · {g.config.seed}
@@ -340,11 +402,13 @@ export function Settlement({
   t,
   run,
   review,
+  setup,
   notify,
 }: {
   t: Table
   run: Run
   review: () => void
+  setup: () => void
   notify: (m: string) => void
 }) {
   const o = t.outcome!,
@@ -352,6 +416,7 @@ export function Settlement({
     shape = t.winning_shape
   return (
     <div className="settlement">
+      {t.competition && <CompetitionSummary t={t} />}
       <h3>
         {o.winner
           ? wind(o.winner) +
@@ -384,14 +449,16 @@ export function Settlement({
           ))}
         </div>
       )}
-      {seats.map((s) => (
+      {(t.competition?.standings.map((r) => r.seat) ?? seats).map((s, i) => (
         <div className="row total" key={s}>
+          {t.competition && <strong className="placement">{t.competition.standings[i].rank}</strong>}
           <Mascot idx={(4 + seats.indexOf(s) - seats.indexOf(h)) % 4} />
           {wind(s)} · {player(s, h)}
           <b className={o.delta[s].num > 0 ? 'positive' : ''}>{points(o.delta[s], true)}</b>
           <span>累计 {score(t, s)}</span>
         </div>
       ))}
+      {t.competition && <details><summary>逐副积分 · 已完成 {t.session.round} 副</summary><Scorecard t={t} /></details>}
       {o.entries.map((e, i) => (
         <details key={i} open>
           <summary>
@@ -419,9 +486,13 @@ export function Settlement({
           <Download />
           导出
         </button>
-        <button className="gold" onClick={() => run('next', { id: t.game_id, rev: t.rev })}>
-          下一副 · {wind(o.next_dealer)}家庄
-        </button>
+        {t.competition?.finished ? (
+          <button className="gold" onClick={setup}>再开一风</button>
+        ) : (
+          <button className="gold" onClick={() => run('next', { id: t.game_id, rev: t.rev })}>
+            下一副 · {wind(o.next_dealer)}家{o.next_dealer === t.position.dealer ? '连庄' : '庄'}
+          </button>
+        )}
       </div>
     </div>
   )

@@ -221,7 +221,8 @@ pub(super) struct Observation<'a> {
     pub position: Cow<'a, Position>,
     pub legal_actions: &'a [Action],
     // 是否仍可补牌是展开吃碰后合法操作、判断推金豁免所需的规则边界。
-    pub can_replace: bool,
+    // None 表示独立录入的局面缺少依据，不能由此推断余 13 张。
+    pub can_replace: Option<bool>,
     pub memory: Option<Memory>,
 }
 
@@ -234,9 +235,33 @@ impl<'a> Observation<'a> {
             seat: input.seat,
             position,
             legal_actions: input.legal_actions,
-            can_replace: input.position.wall_left.is_some_and(|n| n > 13),
+            can_replace: input.position.wall_left.map(|n| n > 13),
             memory,
         })
+    }
+
+    pub fn late(&self) -> bool {
+        match self.memory.as_ref().map(|m| &m.wall) {
+            Some(WallView::Bucket { max, .. }) => *max <= 34,
+            Some(WallView::Stage { stage }) => matches!(*stage, "late" | "last"),
+            Some(WallView::Unknown) => false,
+            _ => self.position.wall_left.is_some_and(|n| n <= 34),
+        }
+    }
+
+    // 是否记得该家打过、是否在最近两张中。无归属的牌不能推断为某家的安全牌。
+    pub fn discarded(&self, s: Seat, t: Tile) -> (bool, bool) {
+        let (unordered, ordered): (&[Tile], &[Tile]) = match &self.memory {
+            Some(m) => m
+                .rivers
+                .get(&s)
+                .map_or((&[], &[]), |r| (&r.unordered, &r.recent)),
+            None => (&[], self.position.rivers.get(&s).map_or(&[], Vec::as_slice)),
+        };
+        (
+            unordered.contains(&t) || ordered.contains(&t),
+            ordered.iter().rev().take(2).any(|&x| x == t),
+        )
     }
 
     pub fn counts(&self) -> Result<Counts> {

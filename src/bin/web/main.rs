@@ -60,6 +60,10 @@ enum Call {
         id: String,
         at: u64,
     },
+    AdviceL4 {
+        id: String,
+        at: u64,
+    },
 }
 
 type Result<T> = std::result::Result<T, Value>;
@@ -138,6 +142,14 @@ impl Store {
                     return Err(problem("FORBIDDEN", "终局后可导出完整牌谱"));
                 }
                 return Ok(table.archive());
+            }
+            Call::AdviceL4 { id, at } => {
+                let table = self.read(&id)?;
+                return if at == table.rev() {
+                    table.advice_l4()
+                } else {
+                    table.branch(id, at)?.advice_l4()
+                };
             }
             Call::Analyze { id, at } => {
                 let table = self.read(&id)?;

@@ -1,14 +1,6 @@
 //! L3。来牌逐来源交给判和器，做牌方向和防守只作估计，不能改变合法动作。
 use super::{Candidate, Facts, Observation, Reason, Search};
-use crate::{
-    Value,
-    ai::perception::{Memory, WallView},
-    model::*,
-    score,
-    shanten::Routes,
-    shape,
-    tiles::Tile,
-};
+use crate::{Value, model::*, score, shanten::Routes, shape, tiles::Tile};
 use serde::Serialize;
 use serde_json::json;
 
@@ -151,7 +143,7 @@ impl Plan {
 }
 
 pub(super) struct Context<'a> {
-    memory: Option<&'a Memory>,
+    input: &'a Observation<'a>,
     late: bool,
     fixed: Seats<Option<u32>>,
 }
@@ -161,7 +153,7 @@ fn public_fan(p: &Position, seat: Seat) -> Option<u32> {
 }
 
 // 暗杠牌面不可见。只在至少两组明面子同门时提出清一色假设。
-fn suit_signal(p: &Position, s: Seat) -> Option<u8> {
+pub(in crate::ai) fn suit_signal(p: &Position, s: Seat) -> Option<u8> {
     if p.openings(s) < 2 {
         return None;
     }
@@ -176,32 +168,11 @@ fn suit_signal(p: &Position, s: Seat) -> Option<u8> {
 
 impl<'a> Context<'a> {
     pub(super) fn new(input: &'a Observation<'_>) -> Self {
-        let memory = input.memory.as_ref();
-        let late = match memory.map(|m| &m.wall) {
-            Some(WallView::Bucket { max, .. }) => *max <= 34,
-            Some(WallView::Stage { stage }) => matches!(*stage, "late" | "last"),
-            Some(WallView::Unknown) => false,
-            _ => input.position.wall_left.is_some_and(|n| n <= 34),
-        };
         Self {
-            memory,
-            late,
+            input,
+            late: input.late(),
             fixed: per_seat(|s| public_fan(&input.position, s)),
         }
-    }
-
-    fn discarded(&self, p: &Position, s: Seat, t: Tile) -> (bool, bool) {
-        let (unordered, ordered): (&[Tile], &[Tile]) = match self.memory {
-            Some(m) => m
-                .rivers
-                .get(&s)
-                .map_or((&[], &[]), |r| (&r.unordered, &r.recent)),
-            None => (&[], p.rivers.get(&s).map_or(&[], Vec::as_slice)),
-        };
-        (
-            unordered.contains(&t) || ordered.contains(&t),
-            ordered.iter().rev().take(2).any(|&x| x == t),
-        )
     }
 
     fn progress(
@@ -378,7 +349,7 @@ impl<'a> Context<'a> {
                 if open == 4 {
                     t.possible_win = Some(last_tile_possible(search, before, other, tile, rob));
                 }
-                let (same, recent) = self.discarded(search.root, other, tile);
+                let (same, recent) = self.input.discarded(other, tile);
                 t.discarded_same = same;
                 t.recent_same = recent;
                 let on_suit = suit == Some(tile.suit());

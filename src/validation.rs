@@ -18,7 +18,8 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
         p.rules = legacy;
     }
     let compatible = match p.replay_version {
-        None | Some(2 | REPLAY_VERSION) => true,
+        None | Some(REPLAY_VERSION) => true,
+        Some(2 | 3) => !p.rules.dealer_continues,
         Some(1) => p.rules == Rules::V1,
         _ => false,
     };
@@ -33,6 +34,8 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
             || p.drawn.is_some()
             || p.guo_shui.is_some()
             || p.tui_jin_missed
+            || p.tui_jin_pending
+            || !p.xia_yu_missed.is_empty()
             || !p.xia_yu_done.is_empty())
     {
         return Err(invalid("公开视角不能提供手牌、摸牌或本人限制状态"));
@@ -40,6 +43,14 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
     if p.tui_jin_missed && (p.legacy() || p.rules.tui_jin_liability == rules::TuiJinLiability::Off)
     {
         return Err(invalid("漏推记录与本副规则不符"));
+    }
+    if p.tui_jin_pending && !p.tui_jin_missed {
+        return Err(invalid("待承包的推金责任须有漏推记录"));
+    }
+    if p.xia_yu_missed.iter().any(|&s| Some(s) == p.seat())
+        || p.xia_yu_missed.iter().collect::<BTreeSet<_>>().len() != p.xia_yu_missed.len()
+    {
+        return Err(invalid("未下雨的对象不能为本人或重复座位"));
     }
     match (&p.guo_shui, p.rules.guo_shui) {
         (None, _) | (Some(GuoShuiState::All(_)), GuoShuiMode::All) => (),
@@ -74,6 +85,45 @@ pub(crate) fn read_position(x: &Value) -> Result<Position> {
         }
     }
     Ok(p)
+}
+
+// 独立评价和模拟在同一套阶段约束下接受手工局面。牌组与牌张已由 consistent 校验。
+pub(crate) fn decision_phase(p: &Position, s: Seat, missing: &mut Vec<String>) -> Result<Phase> {
+    let phase = p.phase.ok_or_else(|| invalid("需要指定行动阶段"))?;
+    if !game::can_act(phase, p.actor, p.pending, s) {
+        return Err(invalid("该座位无行动权或缺少当前行动人、待决牌"));
+    }
+    let response = matches!(phase, Phase::Claim | Phase::Rob);
+    if response && (p.actor.is_some() || p.drawn.is_some())
+        || !response && p.pending.is_some()
+        || p.drawn
+            .is_some_and(|d| matches!(d.source, DrawKind::HaiDi) != (phase == Phase::HaiDi))
+        || phase == Phase::HaiDi && p.wall_left.is_some_and(|n| !(9..=13).contains(&n))
+        || phase != Phase::HaiDi && p.wall_left.is_some_and(|n| !(13..=82).contains(&n))
+        || phase == Phase::Rob && p.wall_left == Some(13)
+    {
+        return Err(invalid("阶段与待决牌、摸牌或牌墙张数不符"));
+    }
+    if let Some(pending) = p.pending {
+        if p.mapping().is_some_and(|map| map.special(pending.tile)) {
+            return Err(invalid("特殊牌不能进入响应窗口"));
+        }
+        if phase == Phase::Rob
+            && !p
+                .groups(pending.from)
+                .iter()
+                .any(|m| m.kind == Kind::Peng && m.tiles.first() == Some(&pending.tile))
+        {
+            if p.complete("melds", pending.from) {
+                return Err(invalid("加杠者没有对应的碰"));
+            }
+            let key = format!("melds.{:?}", pending.from);
+            if !missing.contains(&key) {
+                missing.push(key);
+            }
+        }
+    }
+    Ok(phase)
 }
 
 pub(crate) fn counts(p: &Position) -> std::result::Result<[u8; 34], Value> {

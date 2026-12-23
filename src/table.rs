@@ -1,5 +1,6 @@
 //! 单人牌桌。每次 advance 只推进一个引擎版本，动画与时钟由客户端控制。
-pub use crate::ai::Strategy as Policy;
+use crate::competition::{Deal, Hand, Progress, WIND, standings};
+pub use crate::{ai::Strategy as Policy, competition::MatchMode};
 use crate::{game::Game, model::*, score, tiles, *};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ pub enum Player {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "MatchMode::free")]
+    pub match_mode: MatchMode,
     #[serde(default, deserialize_with = "Rules::read_object")]
     pub rules: Rules,
     pub human: Seat,
@@ -54,6 +57,44 @@ struct Session {
     // 所有结算的分母均整除 6。
     balance: [i64; 4],
     previous: Option<Seat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<Hand>,
+}
+
+impl Session {
+    fn progress(&self) -> Result<Progress> {
+        let mut progress = Progress::default();
+        if self.config.match_mode.free() {
+            if !self.history.is_empty() {
+                return Err(invalid("自由对局不接受比赛记录"));
+            }
+            return Ok(progress);
+        }
+        if self.round as usize != self.history.len() + 1 {
+            return Err(invalid("比赛副数与记录不符"));
+        }
+        for hand in &self.history {
+            progress.record(self.config.rules, hand)?;
+        }
+        if progress.finished()
+            || progress.balance != self.balance
+            || progress.previous != self.previous
+            || progress
+                .dealer
+                .is_some_and(|seat| seat != self.config.dealer)
+        {
+            return Err(invalid("比赛进度与本副开局不符"));
+        }
+        Ok(progress)
+    }
+    fn deal(&self) -> Deal {
+        Deal {
+            dealer: self.config.dealer,
+            previous_jin_ding: self.previous,
+            seed: self.config.seed.clone(),
+            bot_seed: self.config.bot_seed.clone(),
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Table {
@@ -85,6 +126,7 @@ impl Table {
                 round: 1,
                 balance: [0; 4],
                 previous: None,
+                history: vec![],
             },
         )
     }
@@ -164,6 +206,7 @@ impl Table {
         if session.config.rules != game.rules() {
             return Err(invalid("牌谱与对局规则不匹配"));
         }
+        session.progress()?;
         Ok(Self { game, session })
     }
     pub fn branch(&self, id: String, at: u64) -> Result<Self> {
@@ -175,14 +218,28 @@ impl Table {
         }
         let mut next = self.session.clone();
         let out = &self.game.summary()["outcome"];
-        for s in SEATS {
-            let q = &out["delta"][s.name()];
-            next.balance[s.index()] += q["num"].as_i64().unwrap() * 6 / q["den"].as_i64().unwrap();
+        let hand = Hand::new(
+            next.config.dealer,
+            &score::Outcome::read(out, next.config.human)?,
+        );
+        let deal = next.deal().next(next.config.rules, &hand)?;
+        if next.config.match_mode == MatchMode::OneWind {
+            let mut progress = next.progress()?;
+            progress.record(next.config.rules, &hand)?;
+            if progress.finished() {
+                return Err(error("MATCH_ENDED", "一风比赛已结束，请新开对局"));
+            }
+            next.balance = progress.balance;
+            next.history.push(hand);
+        } else {
+            for s in SEATS {
+                next.balance[s.index()] += hand.delta[&s].0;
+            }
         }
-        next.previous = parse(&out["previous_jin_ding"])?;
-        next.config.dealer = parse(&out["next_dealer"])?;
-        next.config.seed = tiles::derive_seed(&next.config.seed, u64::MAX - 1)?;
-        next.config.bot_seed = tiles::derive_seed(&next.config.bot_seed, u64::MAX - 2)?;
+        next.previous = deal.previous_jin_ding;
+        next.config.dealer = deal.dealer;
+        next.config.seed = deal.seed;
+        next.config.bot_seed = deal.bot_seed;
         next.round += 1;
         Self::start(id, next)
     }
@@ -200,9 +257,39 @@ impl Table {
         view["default_rules"] = json!(Rules::default());
         view["perception_presets"] = json!(ai::perception::Perception::PRESETS);
         view["events"] = json!(self.game.visible_events(Some(s), -1));
+        if self.session.config.match_mode == MatchMode::OneWind {
+            // 当前副的结算只在视图中计入，next 才将它写入下一副的赛程。
+            let mut progress = self.session.progress()?;
+            let slot = progress.rotations;
+            let repeats = progress.repeats;
+            if self.ended() {
+                let hand = Hand::new(
+                    self.session.config.dealer,
+                    &score::Outcome::read(&view["outcome"], s)?,
+                );
+                progress.record(self.session.config.rules, &hand)?;
+            } else {
+                for event in view["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["type"] == "settled")
+                {
+                    let delta: Seats<score::Points> = parse(&event["entry"]["delta"])?;
+                    for seat in SEATS {
+                        progress.balance[seat.index()] += delta[&seat].0;
+                    }
+                }
+            }
+            view["competition"] = json!({
+                "circle":slot/4+1,"dealer_turn":slot%4+1,"repeats":repeats,
+                "rotations":progress.rotations,"total_rotations":WIND,
+                "finished":progress.finished(),"standings":standings(progress.balance)
+            });
+        }
         view["needs_input"] = json!(Self::waits_for_player(&actions));
         view["duties"] =
-            json!({"push":duty.push,"rain":duty.rain,"withheld":self.game.push_pending(s)});
+            json!({"push":duty.push,"rain":duty.rain,"withheld":position.tui_jin_pending});
         view["peng_peng_all_wait"] = json!(
             !self.ended()
                 && position.openings(s) > 0
@@ -228,6 +315,18 @@ impl Table {
             view["hands"] = json!(hands);
         }
         Ok(view)
+    }
+    // 只在用户切换到 L4 时运行。复盘时即使允许亮手，也重新投影真人视角。
+    pub fn advice_l4(&self) -> Result<Value> {
+        let human = self.session.config.human;
+        if self.ended() || !Self::waits_for_player(&self.game.legal(human)) {
+            return Ok(Value::Null);
+        }
+        Ok(json!(self.game.evaluate(
+            human,
+            ai::Profile::new(Policy::MonteCarlo),
+            &self.session.config.bot_seed
+        )?))
     }
     pub fn analysis(&self) -> Result<Value> {
         if self.ended() {
@@ -291,7 +390,7 @@ impl Table {
             .step_with(|g, seat, _| match self.session.players[&seat] {
                 Player::Human {} => Ok(input.clone().unwrap_or(Action::Pass)),
                 Player::Ai(profile) => g
-                    .evaluate(seat, profile)?
+                    .evaluate(seat, profile, &self.session.config.bot_seed)?
                     .select(&self.session.config.bot_seed)?
                     .ok_or_else(|| invalid("该座位无行动权")),
             })?;

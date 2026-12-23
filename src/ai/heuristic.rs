@@ -12,6 +12,7 @@ use crate::{
 };
 use serde::Serialize;
 mod tactics;
+pub(super) use tactics::suit_signal;
 
 #[derive(Debug, Serialize)]
 pub struct Term {
@@ -109,7 +110,7 @@ impl<'a> Search<'a> {
             seat,
             map,
             known: input.counts()?,
-            can_replace: input.can_replace,
+            can_replace: input.can_replace.unwrap_or(false),
             missing,
             tactics: intermediate.then(|| tactics::Context::new(input)),
         })

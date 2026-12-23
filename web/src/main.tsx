@@ -5,6 +5,7 @@ import { type Table, ApiError, defaults, api } from './model'
 import { Brand } from './Art'
 import { Board } from './Board'
 import { RuleSettings } from './Rules'
+import { Standings } from './Competition'
 import { Sidebar } from './Sidebar'
 import { Archives, Modal, type ModalKind, type Recent, Settlement, Setup } from './Dialogs'
 import './style.css'
@@ -268,6 +269,7 @@ function App() {
         />
         <Sidebar
           showRules={() => open('rules')}
+          showStandings={() => open('standings')}
           {...{ t, live, selected, jump, exit, loading }}
           full={!!review?.full}
           reviewing={!!review}
@@ -282,19 +284,22 @@ function App() {
               rules: '本副规则',
               new: '新对局',
               files: '本地牌谱',
-              result: '第 ' + live.session.round + ' 副结算',
+              standings: '一风赛 · 积分榜',
+              result: live.competition?.finished ? '一风赛 · 最终排名' : '第 ' + live.session.round + ' 副结算',
             }[modal]
           }
           close={() => open(null)}
         >
           {modal === 'new' ? (
             <Setup {...{ t, run }} />
+          ) : modal === 'standings' ? (
+            <Standings t={t} />
           ) : modal === 'rules' ? (
             <RuleSettings t={t} rules={t.position.rules} />
           ) : modal === 'files' ? (
             <Archives t={live} list={recent()} {...{ run, notify }} />
           ) : (
-            <Settlement t={live} {...{ run, notify }} review={() => jump(0)} />
+            <Settlement t={live} {...{ run, notify }} setup={() => open('new')} review={() => jump(0)} />
           )}
           {msg && <p role="alert">{msg}</p>}
         </Modal>
