@@ -31,7 +31,7 @@
 | `replay.export` | 导出指定视角的记录 | 完整记录只允许运行在研究模式或已终局的可信上层取得 |
 | `replay.load`、`case.list`、`case.run` | 还原、分支和回归测试 | 仅研究模式 |
 | [`arena.decide`](#arena) | 复算已知对手等级的离线候选 | 仅研究模式，只读 |
-| [`research.payoffs`、`research.self_play`、`research.branch`](#research) | 条件结算、L5 内战和同局面配对分支 | 仅研究模式，无需开局，只读 |
+| [`research.payoffs`、`research.self_play`、`research.branch`、`research.defense`](#research) | 条件结算、L5 内战和同局面配对分支 | 仅研究模式，无需开局，只读 |
 | [`arena.run`](#arena) | 四家 AI 单副或一风配对评测 | 仅研究模式，无需开局，保持当前对局不变 |
 
 ```jsonl
@@ -658,7 +658,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 <a id="research"></a>
 ### 8.4 武汉麻将牌理研究
 
-三种方法只接受 `study`，无需当前副，也不修改当前副。在 `play` 下返回 `FORBIDDEN`。成功结果含 `version:1`。[牌理与实验结果](武汉麻将牌理.md)和[报告生成步骤](../README.md#research)使用下面的接口。
+四种方法只接受 `study`，无需当前副，也不修改当前副。在 `play` 下返回 `FORBIDDEN`。成功结果含 `version:1`。[牌理与实验结果](武汉麻将牌理.md)和[报告生成步骤](../README.md#research)使用下面的接口。
 
 #### research.payoffs
 
@@ -699,6 +699,20 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 每个样本重建一次未知牌，复制后分别固定目标家的第一步。同期其他响应和后续决策照常执行。`assumptions` 记录其他人不可见的私人历史按空处理，净分从决策时点计至本副终局。`samples[].net` 按输入动作顺序返回精确分数。任一动作未终局时整组为 null，`status` 为 `truncated`，只汇总完整组，另列 `complete_samples,truncated_samples`。`results[].stats` 为每个动作的统计，无完整组时为 null。`comparisons[]` 按左减右给出配对分差及 `better,equal,worse` 次数。
 
 内战和分支都提供 `quality` 的决策、搜索、实际模拟和回退次数。`attack` 统计和牌、大和、硬和与金顶等，`defense` 统计点炮、被抢杠、承包等。`free_deal_in` 单列点炮但和牌项实付为零的次数和比率。`mean_paid` 按全部样本平均和牌项实付，`mean_interim` 单列途中净收付。事件可能重叠。`paired` 按整面牌墙或整组未知牌样本重抽 2,000 次，独立组数不足 2、有搜索回退或有截断时 `ci95` 为 null。
+
+<a id="defense"></a>
+#### research.defense 与内战防守对照
+
+[单步诊断](../examples/research-defense-branches.jsonl)必填 `position,profile,bot_seed,rev`。`position` 采用当前牌谱规则的本人完整 `turn` 视角。`profile` 为 L5、M4 的策略对象，`rev` 使用出手前的版本。`probe_samples` 可选，8 至 256，默认 48。它控制每张舍牌的响应模拟次数，配对续打的组数和步数取自 `profile.budget`。
+
+返回 `selected` 原 L5 动作。无符合条件的改打机会时 `plan:null`，否则 `plan` 给出各打法的选牌和目标家。`small_raw,small,feed` 为 null 时保留原动作。`detail[]` 按舍牌列出向听、进张、是否允许改打、预计支出和 `by_seat`。逐家统计当张获胜次数 `wins`、比例 `win_rate`、对本人这一笔的数字番数均值 `mean_fan` 与有效次数 `fan_count`、当张和牌时本人平均实付 `mean_paid_on_hit`、全部样本下平均实付 `expected_paid`、实际吃碰杠次数 `claims` 等。`review` 展示原动作与替代动作的配对续打均分、最差分差与点给目标家时的平均成本。`truncated` 标记复核不完整。
+
+[`research.self_play` 示例](../examples/research-defense.jsonl)可传 `defense` 对象。此时基础 `baseline,candidate` 必须是完全相同的 L5 配置。`defense.baseline` 默认 `standard`，`defense.candidate` 必填，`defense.probe_samples` 同单步诊断。可选策略有 `standard` 原 L5、`attack` 牌效优先、`fold` 避炮优先、`small_raw` 直接放小、`small` 复核后放小、`feed` 引导吃碰。详见[选牌条件](AI设计.md#stop-loss)。
+
+- 相同 L5 路径共享计算，改打前复制整局，16 种配桌各自重放。`quality` 按实际执行次数统计，另列 `response_trials,review_pairs,truncated_reviews`，零值省略。有复核截断时不计算区间。`weak_hand,small_raw,small,feed` 标签按机会采集，可重叠，`examples[].diagnose` 可复算原决策。`request` 仍用于强制首个动作后的普通同级 L5 分支。
+- `walls[].tables[].attempts[]` 仅记录实际改打。`original,pick.tile,pick.target` 是原舍牌、替代牌和目标家，`response` 为该牌的获选响应，无人响应时省略。`summary.effects[].interventions` 分别统计两侧改打的副数 `hands`、次数 `attempts`、当张点炮 `hits`、点给目标 `target_hits`、目标低成本命中 `target_cheap`、目标吃碰杠 `target_claims`、当张合计实付 `paid` 等。`target_cheap_rate,heavy_rate` 分母均为改打次数，无尝试为 null。
+- `cheap` 按本人和牌项实付不超过 40 分统计，包含 `free` 零赔。`heavy` 按至少 100 分统计。`lost_wins,gained_wins` 统计同墙仅原策略或仅候选和牌的配对，`avoided_large,added_large` 比较两侧整副和牌项有无重赔，`changed_walls` 只计至少一对净分变化的牌墙。
+- `research.branch` 中，普通舍牌的 `results[].immediate` 按实际获胜座位统计该张的点炮次数及实付，仅取完整组。`stats.defense.large_payment` 统计本副和牌项重赔，`comparisons[].left_only_wins,right_only_wins` 统计仅一侧本人和牌的组数。
 
 ## 9. 错误与业务结果
 

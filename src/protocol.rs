@@ -136,6 +136,7 @@ impl Engine {
                     | "research.payoffs"
                     | "research.self_play"
                     | "research.branch"
+                    | "research.defense"
                     | "arena.run"
                     | "arena.decide"
                     | "ai.simulate"
@@ -171,6 +172,7 @@ impl Engine {
             "research.payoffs" => ai::research::payoffs(p),
             "research.self_play" => ai::research::self_play(p),
             "research.branch" => ai::research::branch(p),
+            "research.defense" => ai::research::diagnose(p),
             "game.view" | "game.events" | "game.act" | "game.resolve" | "game.random_action"
             | "replay.export" => {
                 let game = self

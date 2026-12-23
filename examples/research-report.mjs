@@ -25,7 +25,7 @@ function move(a) {
     (a.type === 'dan_gang' ? a.replace ? '补牌' : '不补' : '')
 }
 const profile = p => 'L5 v' + p.version + ' ' + ({ aggressive: '进攻', defensive: '防守', big_hand: '做大牌', balanced: '均衡' })[p.style ?? 'balanced']
-const tags = { pi: '投皮', last_lai: '最后一张癞子', add_kong: '加杠', first_open: '首次开口', fourth_open: '第四口', third_suit: '同色第三口', six_gap: '差一番起和', gold_gap: '差一番金顶', win_or_pass: '有和可选', small_win: '可和小和', rain: '下雨', push: '推金' }
+const tags = { weak_hand:'弱牌防守', small_raw:'放小初筛', small:'复核后放小', feed:'引导吃碰', pi: '投皮', last_lai: '最后一张癞子', add_kong: '加杠', first_open: '首次开口', fourth_open: '第四口', third_suit: '同色第三口', six_gap: '差一番起和', gold_gap: '差一番金顶', win_or_pass: '有和可选', small_win: '可和小和', rain: '下雨', push: '推金' }
 const title = (id, text) => `<small>${esc(id)}</small><h2>${esc(text)}</h2>`
 
 function payouts(id, r) {
@@ -36,29 +36,123 @@ function payouts(id, r) {
     '<details><summary>查看规则与条件假设</summary><pre>' + esc(JSON.stringify({ rules: r.rules, cases: r.cases }, null, 2)) + '</pre></details>'
 }
 
+const policies = {standard:'原 L5', attack:'牌效优先', fold:'避炮优先', small_raw:'直接放小', small:'复核后放小', feed:'引导吃碰'}
+const strategy = cfg => policies[cfg.defense.baseline] + ' → ' + policies[cfg.defense.candidate]
+const defenses = rows.filter(x => x.result?.config?.defense)
+const diagnostics = rows.filter(x => x.result && Object.hasOwn(x.result, 'plan'))
+const seeds = new Set(defenses.flatMap(x => x.result.config.wall_seeds))
+
+function comparison() {
+  const panels = [0,1,2,3].map(k => {
+    const body = defenses.map(({id, result:r}) => {
+      const e = r.summary.effects[k]
+      const d = e.interventions
+      const c = d.candidate
+      return [strategy(r.config) + (id === 'defense-confirm' ? '（复验）' : ''),r.walls.length,e.paired.pairs,signed(e.paired.mean_delta),ci(e.paired),c.attempts,c.target_cheap,c.heavy,
+        d.avoided_large + ' / ' + d.added_large, d.gained_wins + ' / ' + d.lost_wins]
+    })
+    return '<div class="contrast"' + (k ? ' hidden' : '') + '>' + table(
+      ['替换一家的打法','牌墙','配对','每副净分差','95% 区间','改打','目标小炮','当张大赔','避开 / 新增大赔','多和 / 少和'],body) + '</div>'
+  })
+  return '<article id="strategy"><small>01　/　防守对照</small><h2>主动放小炮，能少赔多少？</h2>' +
+    '<p>每次只替换一个座位。净分差为新打法减去原打法。正值更好，95% 区间跨零时，收益方向仍不确定。</p>' +
+    '<label>其余三家中采用新打法的家数 <select id="other-count">' + [0,1,2,3].map(k => '<option value="'+k+'">'+k+' 家</option>').join('') +
+    '</select></label>' + panels.join('') +
+    '<p>改打及当张结果统计候选策略。目标小炮只计当张由指定对手和牌、本人实付不超过 40 分的次数。大赔按和牌项实付至少 100 分统计。当张大赔只看改打的牌，避开与新增大赔比较整副结算。</p>' +
+    '<small>共 '+seeds.size.toLocaleString('zh-CN')+' 个不同牌墙种子。各打法共享牌墙，16 种配桌按整面墙重抽。四个对手人数分组有重叠。</small>' +
+    '<script>document.getElementById("other-count").addEventListener("change", e => document.querySelectorAll(".contrast").forEach((p,i) => p.hidden = i !== Number(e.target.value)))</script></article>'
+}
+
+// 固定另外三家为标准策略，每个目标座位每副只分到一类。按事后结果拆账，不能用来选牌。
+function settlementGroups(r) {
+  if (r.config.defense?.baseline !== 'standard' || !['small','small_raw'].includes(r.config.defense.candidate)) return ''
+  const labels = ['目标家当张和，实付 ≤ 40','目标家当张和，实付 > 40','其他家当张和','没有一次改打直接结束']
+  const buckets = labels.map(() => ({ count:0, delta:0, won:0, lost:0 }))
+  const points = q => q.num / q.den
+  for (const wall of r.walls) {
+    const lineups = new Map(wall.tables.map(t => [t.lineup, t]))
+    for (const [i, s] of Array.from('ABCD').entries()) {
+      const original = lineups.get('AAAA').results[s]
+      const table = lineups.get('A'.repeat(i) + 'B' + 'A'.repeat(3-i))
+      const picks = table.attempts?.filter(x=>x.seat === s)
+      if (!picks?.length) continue
+      const result = table.results[s]
+      const hit = picks.find(x=>x.response?.action.type === 'hu')
+      const index = !hit ? 3 : hit.response.seat !== hit.pick.target ? 2 : points(result.hu_delta) < -40 ? 1 : 0
+      const b = buckets[index]
+      b.count++
+      b.delta += points(result.net) - points(original.net)
+      b.lost += Number(original.winner === s && result.winner !== s)
+      b.won += Number(original.winner !== s && result.winner === s)
+    }
+  }
+  return '<h3>改打之后，分数差在哪里？</h3>' +
+    '<p>另三家固定为原 L5。按实际结果分组，每副只计一次。分组发生在终局后，不能用来预测改打是否有效。</p>' +
+    table(['结果','涉及副数','合计净分差','多和 / 少和'],buckets.map((v,i)=>[labels[i],v.count,signed(v.delta),v.won+' / '+v.lost]))
+}
+
+function actions(r) {
+  if (!r.config.defense) return ''
+  return '<p>' + esc(profile(r.config.baseline)) + ' · 每张候选 ' + r.config.defense.probe_samples +
+    ' 组响应采样 · 续打复核 ' + (r.quality.review_pairs ?? 0) + ' 对 · 复核截断 ' + (r.quality.truncated_reviews ?? 0) + ' 次</p>' +
+    settlementGroups(r) + '<details><summary>查看改打次数和实际赔付</summary>' + table(
+      ['对手用 B','实验侧','改打副数','改打次数','当张点炮','其中小炮','其中零赔','其中大赔','目标小炮','目标吃碰杠','当张合计实付'],
+      r.summary.effects.flatMap(e => ['baseline','candidate'].map(side => {
+        const t = e.interventions[side]
+        return [e.other_candidates + ' 家',policies[r.config.defense[side]],t.hands,t.attempts,t.hits,t.cheap,t.free,t.heavy,t.target_cheap,t.target_claims,frac(t.paid)]
+      }))) + '</details>'
+}
+
+function diagnosis(id, r) {
+  const q = requests.get(id)
+  const p = r.plan
+  const heading = title(id, r.seat + ' 家 · ' + (p ? '防守选牌' : '保留原动作'))
+  if (!p) return heading + '<p>没有满足研究条件的改打机会。</p>'
+  const desc = a => a ? tile(a.tile) + (a.target ? ' → '+a.target+' 家' : '') : '保留原打法'
+  return heading + (q ? '<p>手牌 ' + esc(q.params.position.hand.map(tile).join(' ')) + '　指示牌 ' + esc(tile(q.params.position.indicator)) + '</p>' : '') +
+    '<p>最少 ' + p.shanten + ' 向听 · 每张 ' + p.samples + ' 组未知牌 · ' + p.review_pairs + ' 组独立续打复核</p>' +
+    table(Object.values(policies),[Object.keys(policies).map(k => desc(p[k]))]) +
+    (p.review ? '<p>预计点给目标家时平均实付 ' + fmt(p.review.hit_cost) + ' 分。复核中原打法均分 ' +
+      signed(p.review.standard_net) + '，改打后 ' + signed(p.review.proposed_net) + '。</p>' : '') +
+    (p.truncated ? '<p class="bad">复核截断，复核版保留原动作。</p>' : '') +
+    '<details><summary>按舍牌和对手核对当张风险</summary>' +
+    table(['舍牌','可改打','对手','当张和牌','平均番数','命中实付均值','零赔','小炮','大赔','吃碰杠'],
+      p.detail.flatMap(d => Object.entries(d.by_seat).map(([s,x]) => [tile(d.tile),d.eligible?'是':'否',s,x.wins,
+        fmt(x.mean_fan),fmt(x.mean_paid_on_hit),x.free,x.cheap,x.heavy,x.claims]))) +
+    '</details>' + (q ? download(q,'下载防守诊断请求') : '')
+}
+
+function hits(r) {
+  if (!r.results.some(x=>x.immediate)) return ''
+  return '<details><summary>单看这一次舍牌的点炮结果</summary>' +
+    table(['舍牌','实际和牌者','和牌次数','小炮','零赔','大赔','命中实付均值'],
+      r.results.flatMap(x => Object.entries(x.immediate ?? {}).map(([s,v]) =>
+        [move(x.action),s,v.hits,v.cheap,v.free,v.heavy,fmt(v.mean_paid_on_hit)]))) + '</details>'
+}
+
 function league(id, r) {
   const cfg = r.config
-  return title(id, profile(cfg.baseline) + ' → ' + profile(cfg.candidate)) +
+  return title(id, cfg.defense ? strategy(cfg) : profile(cfg.baseline) + ' → ' + profile(cfg.candidate)) +
     `<p>${r.walls.length} 个种子 · ${r.games} 副 · 已核对 ${r.verified_replays} 副回放 · 回退 ${r.quality.fallbacks} 次 · 每次搜索最多 ${cfg.baseline.budget.samples} 组</p>` +
     table(['另三家采用 B', '配对', '净分有变化', 'A 均分', 'B 均分', 'B − A', '95% 区间', '点炮 A → B', '大和 A → B'],
       r.summary.effects.map(({ baseline: a, candidate: b, changed_net: n, paired: p, other_candidates: k }) =>
         [k + ' 家', p.pairs, n, fmt(a.mean_net), fmt(b.mean_net), signed(p.mean_delta), ci(p),
           a.defense.dian_pao.count + ' → ' + b.defense.dian_pao.count, a.attack.da_hu.count + ' → ' + b.attack.da_hu.count])) +
-    '<details><summary>五种配桌的表现</summary>' +
+    actions(r) + '<details><summary>五种配桌的表现</summary>' +
     table(['策略构成', '副数', 'A 和牌', 'B 和牌', 'A 实付 / 副', 'B 实付 / 副'],
       r.summary.compositions.map(({ baseline: a, candidate: b, candidates: n, games }) =>
         ['B'.repeat(n) + 'A'.repeat(4 - n), games, a?.attack.hu.count ?? '—', b?.attack.hu.count ?? '—', fmt(a?.defense.mean_paid), fmt(b?.defense.mean_paid)])) +
     '</details><details><summary>采集的关键局面 · 下载单步实验</summary><p>每项均为本人视角，含可用动作。用 study 模式执行下载文件。统计包含各配桌的重复局面，一次选择可有多个标签。</p>' +
     Object.entries(r.opportunities).map(([tag, n]) => `<div class="links"><b>${esc(tags[tag] ?? tag)} · ${n}</b>` +
       r.examples.filter(e => e.tag === tag).map(e => download(e.request,
-        e.lineup + ' · ' + e.seat + ' 家第 ' + e.rev + ' 步 · ' + move(e.selected))).join('') + '</div>').join('') + '</details>' +
+        e.lineup + ' · ' + e.seat + ' 家第 ' + e.rev + ' 步 · ' + move(e.selected)) + (e.diagnose ? download(e.diagnose,'复算防守') : '')).join('') + '</div>').join('') + '</details>' +
     '<p>' + download({ v: 1, method: 'research.self_play', id, params: cfg }, '下载整组内战请求') + '</p>'
 }
 
 function branches(id, r) {
   const q = requests.get(id)
   const pos = q?.params.position
-  const name = tags[String(id).split('-')[0]] ?? ({ open: '首次开口复核', gold: '杠癞复核', win: '过和复核' })[String(id).split('-')[0]] ?? '局面复算'
+  const name = (id === 'rain-exit' ? '下雨与承包转移' : tags[String(id).split('-')[0]]) ?? ({ open: '首次开口复核', gold: '杠癞复核', win: '过和复核' })[String(id).split('-')[0]] ?? '局面复算'
   return title(id, name + ' · ' + r.seat + ' 家') +
     (pos ? '<p>手牌 ' + esc(pos.hand.map(tile).join(' ')) + '　指示牌 ' + esc(tile(pos.indicator)) +
       (pos.pending ? '　' + esc(pos.pending.from) + ' 家出 ' + esc(tile(pos.pending.tile)) : '') + '</p>' : '') +
@@ -69,7 +163,7 @@ function branches(id, r) {
         s?.defense.free_deal_in.count ?? '—', fmt(s?.defense.mean_paid)])) +
     table(['左动作 − 右动作', '净分差', '95% 区间', '更好 / 持平 / 更差'],
       r.comparisons.map(x => [move(x.left) + ' − ' + move(x.right), signed(x.paired.mean_delta), ci(x.paired), [x.better, x.equal, x.worse].join(' / ')])) +
-    (q ? download(q, '下载该局面复算请求') : '')
+    hits(r) + (q ? download(q, '下载该局面复算请求') : '')
 }
 // 交互仅查表，所有基本分和倍率都由 Rust 结算器枚举。
 function calculator(r) {
@@ -113,11 +207,10 @@ const payoff = rows.find(x => x.result?.grid?.rows?.[0]?.base && x.result.multip
 const leagues = rows.filter(x => x.result?.walls)
 const groups = rows.filter(x => x.result?.comparisons)
 const games = leagues.reduce((n,x) => n + x.result.games, 0)
-const walls = leagues.reduce((n,x) => n + x.result.walls.length, 0)
 const samples = groups.reduce((n,x) => n + x.result.complete_samples, 0)
 const sections = (items,render) => items.map(({id,result}) => '<article>' + render(id,result) + '</article>').join('')
 console.log(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>武汉麻将 · 牌理研究</title><style>
+<title>武汉麻将 · ${defenses.length ? "主动止损研究" : "牌理研究"}</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f3f3ec;color:#173331;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1120px;margin:auto;padding:35px 24px 90px}header{background:#103e3a;color:#fff;padding:36px;border-radius:18px}
 header small{color:#b8e2d7;letter-spacing:2px}h1{font-size:clamp(26px,4vw,38px);margin:10px 0 20px;line-height:1.3}
@@ -131,13 +224,15 @@ td:first-child,th:first-child{text-align:left}pre{overflow:auto;max-height:420px
 .controls,.figures{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.figures{background:#ebf5ef;color:#155341;padding:18px;border-radius:10px;margin:20px 0 12px}
 .controls label{display:block}select{width:100%;padding:6px;border-radius:6px;background:#fff;border:1px solid #c0d4ca;color:#1a4940}
 input[type=range]{width:100%;display:block;margin:14px 0}.controls div label+label{margin-top:16px}output{font-weight:700}
-.figures b{font-size:22px;display:block}.bad{color:#a13423}article a{display:inline-block}
+.figures b{font-size:22px;display:block}.bad{color:#a13423}#other-count{width:auto;padding:5px 14px;margin-left:10px}.contrast td:nth-child(4){font-weight:bold;color:#08544c;background:#edf6ed}.contrast td:first-child{font-weight:600}article a{display:inline-block}
 @media(max-width:730px){.controls,.figures{grid-template-columns:repeat(2,1fr)}article,header{padding:17px}main{padding:14px 12px}td,th{padding:8px}h2{font-size:19px}.figures b{font-size:18px}}
-</style></head><body><main><header><small>武汉麻将　/　口口番　·　研究 08</small><h1>规则收益与高级 AI 内战</h1>
-<nav><a href="#pay">规则枚举</a><a href="#league">${walls} 组牌墙 · ${games} 副内战</a><a href="#branch">${samples} 组局面配对</a></nav></header>
+</style></head><body><main><header><small>武汉麻将　/　口口番　·　研究 08</small><h1>${defenses.length ? "主动止损与四家 L5 内战" : "规则收益与高级 AI 内战"}</h1>
+<nav>${diagnostics.length ? '<a href="#diagnose">逐牌诊断</a>' : ''}${defenses.length ? '<a href="#strategy">止损策略对照</a>' : ''}${payoff ? '<a href="#pay">规则枚举</a>' : ''}<a href="#league">${games} 副内战</a><a href="#branch">${samples} 组局面配对</a></nav></header>
 ${rows.filter(x => x.error).map(x => '<p class="bad">' + esc(x.id + ' ' + x.error.message) + '</p>').join('')}
+${defenses.length ? comparison() : ''}
 <div id="pay">${payoff ? calculator(payoff) : ''}${sections(rows.filter(x => x.result?.grid),payouts)}</div>
 <section id="league"><h2>02　/　替换一家策略的影响</h2><p>A 表示基线策略，B 表示候选。每面牌墙运行全部 16 种配桌，比较时只改变目标座位。分差为 B 减 A，区间按牌墙整组重抽。四行共享牌墙，同一策略四家均分为零。</p></section>
 ${sections(leagues,league)}
 <section id="branch"><h2>03　/　同一局面，改走另一步</h2><p>每组复用同一批假设暗牌和后续牌墙，从决策时点算到本副结束。区间只描述给定局面与采样模型下的波动。重复使用的局面和样本不能视为独立实战。</p></section>
-${sections(groups,branches)}</main></body></html>`)
+${sections(groups,branches)}
+${diagnostics.length ? '<section id="diagnose"><h2>04　/　防守诊断</h2><p>当张响应和续打复核使用不同的未知牌样本。初筛只要有小炮机会就可能入选。</p></section>' + sections(diagnostics, diagnosis) : ''}</main></body></html>`)

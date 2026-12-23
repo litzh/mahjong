@@ -96,13 +96,14 @@ impl Capture {
     pub fn observe(
         &mut self,
         input: &DecisionInput<'_>,
-        eval: &Evaluation,
+        context: (&Evaluation, &[&'static str]),
         action: &Action,
         mask: usize,
         rng: &mut impl RngCore,
         keep: bool,
     ) {
-        for key in tags(input, eval) {
+        let (eval, extra) = context;
+        for key in tags(input, eval).into_iter().chain(extra.iter().copied()) {
             *self.counts.entry(key).or_default() += 1;
             if !keep {
                 continue;

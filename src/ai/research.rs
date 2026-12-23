@@ -1,9 +1,11 @@
 //! 牌理研究只在 study 内可用。外层实战和假设分支共用同一个四家 L5 驱动。
 mod branch;
 mod capture;
+mod defense;
 mod league;
 mod payoffs;
 pub(crate) use branch::branch;
+pub(crate) use defense::diagnose;
 pub(crate) use league::self_play;
 pub(crate) use payoffs::payoffs;
 
@@ -74,14 +76,27 @@ fn parallel<T: Send>(
 
 #[derive(Default, Serialize)]
 struct Quality {
+    #[serde(skip_serializing_if = "zero")]
+    response_trials: usize,
+    #[serde(skip_serializing_if = "zero")]
+    review_pairs: usize,
+    #[serde(skip_serializing_if = "zero")]
+    truncated_reviews: usize,
     decisions: usize,
     searches: usize,
     simulations: usize,
     fallbacks: usize,
 }
 
+fn zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl Quality {
     fn add(&mut self, other: &Self) {
+        self.response_trials += other.response_trials;
+        self.review_pairs += other.review_pairs;
+        self.truncated_reviews += other.truncated_reviews;
         self.decisions += other.decisions;
         self.searches += other.searches;
         self.simulations += other.simulations;
@@ -100,7 +115,7 @@ impl Driver<'_> {
         &self,
         game: &mut Game,
         force: Option<(Seat, &Action)>,
-        observe: &mut impl FnMut(&DecisionInput<'_>, &Evaluation, &Action),
+        choose: &mut impl FnMut(&Game, &DecisionInput<'_>, &Evaluation, &Action) -> Result<Action>,
     ) -> Result<Quality> {
         let mut q = Quality::default();
         let start = game.rev;
@@ -139,8 +154,7 @@ impl Driver<'_> {
                     .select(self.seed)?
                     .filter(|a| legal.contains(a))
                     .ok_or_else(|| error("ILLEGAL_ACTION", "内战策略没有给出合法选择"))?;
-                observe(&input, &evaluation, &action);
-                Ok(action)
+                choose(g, &input, &evaluation, &action)
             })?;
             if result["rejected"]
                 .as_object()
@@ -157,6 +171,8 @@ impl Driver<'_> {
 struct ResultRow {
     #[serde(flatten)]
     result: SeatResult,
+    #[serde(skip)]
+    end_rev: u64,
     da_hu: bool,
     hard_hu: bool,
 }
@@ -167,6 +183,7 @@ impl ResultRow {
         let won = result.winner == Some(seat);
         let shape = game.winning_shape.as_ref();
         Ok(Self {
+            end_rev: game.rev,
             da_hu: won && shape.is_some_and(|s| s["size"] == "da_hu"),
             hard_hu: won && shape.is_some_and(|s| s["hard"] == true),
             result,
@@ -193,6 +210,12 @@ fn outcomes(rows: &[&ResultRow]) -> Value {
         seats
             .iter()
             .filter(|r| stats::dealt_in(r) && r.hu_delta.0 == 0)
+            .count(),
+    );
+    out["defense"]["large_payment"] = rate(
+        seats
+            .iter()
+            .filter(|r| r.hu_delta.0 <= -defense::LARGE)
             .count(),
     );
     out["defense"]["mean_paid"] = json!(stats::mean(

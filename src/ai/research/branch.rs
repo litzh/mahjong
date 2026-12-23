@@ -38,6 +38,32 @@ struct Trial {
     quality: Quality,
 }
 
+// 从采样状态开始 rev=0。舍牌与响应窗口各推进一次，之后本人的点炮不能算成本张命中。
+fn immediate(rows: &[&ResultRow], seat: Seat) -> Value {
+    if rows.is_empty() {
+        return Value::Null;
+    }
+    let mut by_seat = Seats::new();
+    for s in seat.others() {
+        let hits: Vec<_> = rows
+            .iter()
+            .filter(|row| row.end_rev == 2)
+            .map(|row| &row.result)
+            .filter(|r| r.winner == Some(s) && stats::dealt_in(r))
+            .map(|r| -r.hu_delta.0)
+            .collect();
+        by_seat.insert(
+            s,
+            json!({"hits":hits.len(),"rate":hits.len() as f64/rows.len() as f64,
+            "cheap":hits.iter().filter(|&&v|v<=defense::SMALL).count(),
+            "free":hits.iter().filter(|&&v|v==0).count(),
+            "heavy":hits.iter().filter(|&&v|v>=defense::LARGE).count(),
+            "mean_paid_on_hit":stats::mean(hits.iter().sum(),hits.len())}),
+        );
+    }
+    json!(by_seat)
+}
+
 pub(crate) fn branch(p: &Value) -> Result<Value> {
     let cfg: Config = parse(p)?;
     validate(&cfg.players)?;
@@ -96,7 +122,7 @@ pub(crate) fn branch(p: &Value) -> Result<Value> {
         let mut quality = Quality::default();
         for a in &actions {
             let mut game = root.clone();
-            let q = driver.play(&mut game, Some((seat, a)), &mut |_, _, _| {})?;
+            let q = driver.play(&mut game, Some((seat, a)), &mut |_, _, _, a| Ok(a.clone()))?;
             quality.add(&q);
             if game.ended() {
                 rows.push(ResultRow::read(&game, &game.summary()["outcome"], seat)?);
@@ -123,7 +149,11 @@ pub(crate) fn branch(p: &Value) -> Result<Value> {
     let mut results = vec![];
     for (i, a) in actions.iter().enumerate() {
         let column: Vec<_> = complete.iter().map(|rows| &rows[i]).collect();
-        results.push(json!({"action":a,"stats":outcomes(&column)}));
+        let mut result = json!({"action":a,"stats":outcomes(&column)});
+        if matches!(a, Action::Discard { .. }) {
+            result["immediate"] = immediate(&column, seat);
+        }
+        results.push(result);
         for (j, b) in actions.iter().enumerate().skip(i + 1) {
             let deltas: Vec<_> = complete
                 .iter()
@@ -137,6 +167,8 @@ pub(crate) fn branch(p: &Value) -> Result<Value> {
                 full && quality.fallbacks == 0,
             )?;
             comparisons.push(json!({"left":a,"right":b,"paired":effect,
+                "left_only_wins":complete.iter().filter(|r|r[i].result.winner==Some(seat)&&r[j].result.winner!=Some(seat)).count(),
+                "right_only_wins":complete.iter().filter(|r|r[j].result.winner==Some(seat)&&r[i].result.winner!=Some(seat)).count(),
                 "better":deltas.iter().filter(|&&n|n>0).count(),"worse":deltas.iter().filter(|&&n|n<0).count(),
                 "equal":deltas.iter().filter(|&&n|n==0).count()}));
         }

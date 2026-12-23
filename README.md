@@ -101,7 +101,7 @@ cargo build --locked --release
 <a id="research"></a>
 ## 武汉麻将牌理与 L5 内战
 
-[牌理研究](docs/武汉麻将牌理.md)记录六番、金顶、开口倍数的条件收益，以及 2,560 副四家 L5 内战和四个局面的分支对照。[三个研究接口](docs/JSON-Lines-协议.md#research)只在 `study` 中使用，无需开局。
+[牌理研究](docs/武汉麻将牌理.md)记录六番、金顶、开口倍数的条件收益，以及 2,560 副四家 L5 内战和四个局面的分支对照。[防守研究](docs/武汉麻将牌理.md#defense)对照主动放小炮、避炮、进攻和引导吃碰。[研究接口](docs/JSON-Lines-协议.md#research)只在 `study` 中使用，无需开局。
 
 ```sh
 cargo build --locked --release --bin wuhan-mahjong
@@ -111,6 +111,15 @@ node examples/research-report.mjs examples/research-branches.jsonl < .mahjong/re
 ```
 
 在浏览器中打开 `.mahjong/research/report.html`。调整三笔番数和开口状态算收益，展开内战结果可下载指定局面的复算请求。若只想看结算表，第一条管道仅输入 `examples/research-payoffs.jsonl` 即可。重跑全部内战耗时较长。
+
+**复现 8.3 主动止损实验**　完成上面的 release 构建后执行以下命令。只复算八个局面时，第一行只输入 `examples/research-defense-branches.jsonl` 即可。
+
+```sh
+cat examples/research-defense.jsonl examples/research-defense-branches.jsonl | ./target/release/wuhan-mahjong study > .mahjong/research/defense.jsonl
+node examples/research-report.mjs examples/research-defense-branches.jsonl < .mahjong/research/defense.jsonl > .mahjong/research/defense.html
+```
+
+报告可以切换对手打法，核对指定对手收到小炮的次数、重赔次数和本人整副净分。实验仅在研究模式运行，普通对局继续使用原来的 L5。
 
 <a id="arena"></a>
 ## 四家 AI 配对评测

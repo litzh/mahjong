@@ -101,6 +101,40 @@ impl Player {
     }
 }
 
+// 牌理研究的响应与短名单外候选复核复用相同的武汉续局。只接收采样生成的对局。
+pub(in crate::ai) fn peer_response(game: &Game, seat: Seat, seed: &str) -> Result<Action> {
+    peer().choose(game, seat, seed, None, None)
+}
+
+fn peer() -> Player {
+    Player::Modeled {
+        model: Model::Wuhan,
+        perception: Perception::FULL,
+    }
+}
+
+pub(in crate::ai) fn peer_net(
+    game: Game,
+    seat: Seat,
+    action: &Action,
+    seed: &str,
+    limit: usize,
+) -> Result<Option<i64>> {
+    let players = per_seat(|_| peer());
+    let trial = Trial {
+        self_style: None,
+        seat,
+        players: &players,
+        personal: None,
+        max_steps: limit,
+        bot_seed: seed.to_owned(),
+    };
+    Ok(trial
+        .branch(game, Some(action))?
+        .outcome
+        .map(|o| o.target.net.0))
+}
+
 fn basic() -> Player {
     Player::Policy(Profile::new(Strategy::Basic))
 }
