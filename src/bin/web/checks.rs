@@ -737,6 +737,24 @@ fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
                 bad["session"]["history"][0]["reading_v8"] =
                     json!([[65, 0], [0, 0], [0, 0], [0, 0]]);
                 assert!(Table::restore(new_id(), &bad, None).is_err());
+                // 只改变后续三家机器人的实际风格，不能改变当前真人视角的推测。
+                let mut other = saved.clone();
+                for (s, style) in [("B", "aggressive"), ("C", "defensive"), ("D", "big_hand")] {
+                    let player: wuhan_mahjong::table::Player = serde_json::from_value(
+                        json!({"type":"ai","level":5,"version":2,"style":style}),
+                    )
+                    .unwrap();
+                    other["session"]["players"][s] = json!(player);
+                }
+                let restored = Table::restore(new_id(), &other, None).unwrap();
+                let styled = t.advice_l5_with_version(Some(2)).unwrap();
+                assert_eq!(styled["profile"]["version"], 2);
+                assert_eq!(restored.advice_l5_with_version(Some(2)).unwrap(), styled);
+                assert_eq!(
+                    restored.archive()["session"]["players"]["C"]["style"],
+                    "defensive"
+                );
+                assert!(t.advice_l5_with_version(Some(3)).is_err());
                 let personal = t.advice_l5().unwrap();
                 assert_eq!(personal["profile"]["level"], 5);
                 assert_eq!(personal["search"]["personal"]["B"]["previous_hands"], 1);

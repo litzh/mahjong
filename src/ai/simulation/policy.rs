@@ -102,7 +102,7 @@ pub(in crate::ai) fn evaluate(
     wind: Option<crate::ai::WindContext>,
     reference: Option<[crate::ai::Strategy; 3]>,
 ) -> Result<Option<Search>> {
-    // L5 v1 共用已验证的 L4 v9 搜索流程，独立校准每个对手的模拟选牌。
+    // L5 共用已验证的 L4 v9 搜索流程，独立校准每个对手的模拟选牌。
     let personalized = profile.strategy == crate::ai::Strategy::Personalized;
     let version = if personalized { 9 } else { profile.version };
     let budget = profile.budget;
@@ -187,6 +187,7 @@ pub(in crate::ai) fn evaluate(
             profile.perception,
             wind.and_then(|w| w.form),
             search.opponents.as_ref().unwrap(),
+            profile.version,
         );
         config.personal = Some(
             habits

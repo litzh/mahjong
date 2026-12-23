@@ -205,7 +205,7 @@ function verdict(j: Judgment) {
   )
 }
 // 只复用同一步的结果，避免翻页时根据上一步的候选发起模拟。
-function useStudyResult<T>(t: Table, op: 'analyze' | 'advice_l4' | 'advice_l5', enabled = true, version?: 4 | 5 | 6 | 7 | 8 | 9) {
+function useStudyResult<T>(t: Table, op: 'analyze' | 'advice_l4' | 'advice_l5', enabled = true, version?: 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9) {
   const [saved, save] = useState<{ table: Table; result?: T; error?: string }>()
   const current = saved?.table === t ? saved : undefined
   useEffect(() => {
@@ -235,7 +235,10 @@ function Study({ t, selected }: { t: Table; selected: number }) {
   const retrained = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 8, 8)
   const defense = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 9, 9)
   const needL5 = level === 5 && !!data?.advice_l3
-  const personal = useStudyResult<Evaluation>(t, 'advice_l5', needL5)
+  const [model, setModel] = useState<1 | 2>(1)
+  const habits = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 1, 1)
+  const estimatedStyle = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 2, 2)
+  const personal = model === 1 ? habits : estimatedStyle
   const current = needL5 ? personal : { 4: unified, 5: estimated, 6: calibrated, 7: stable, 8: retrained, 9: defense }[version]
   const code = handFor(t)[selected]
   const opts = data?.options
@@ -278,9 +281,15 @@ function Study({ t, selected }: { t: Table; selected: number }) {
               <button aria-pressed={version === 9} onClick={() => setVersion(9)} title="逐张评估即时点炮损失，兼顾活听和本副收益">攻防 v9</button>
             </div>
           )}
+          {needL5 && (
+            <div className="advice-level" role="group" aria-label="对手模型">
+              <button aria-pressed={model === 1} onClick={() => setModel(1)}>个人打法 v1</button>
+              <button aria-pressed={model === 2} onClick={() => setModel(2)}>风格估计 v2</button>
+            </div>
+          )}
           {(needL4 || needL5) && !current ? <p role="status">正在模拟候选动作…</p>
             : level >= 4 && current?.error ? <p role="alert">{current.error}</p>
-            : <Advice key={[t.game_id, t.rev, selected, level, version].join('-')}
+            : <Advice key={[t.game_id, t.rev, selected, level, version, model].join('-')}
                 data={{ ...data, advice_l4: needL4 ? current?.result : undefined, advice_l5: personal?.result }} code={code} level={level} />}
           {data.current && <p>当前来牌 · {verdict(data.current)}</p>}
           {(waits || opts) && (

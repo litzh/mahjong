@@ -1145,3 +1145,99 @@ fn personal_history_rejects_impossible_or_private_evidence() {
         assert_eq!(e.request(q)["error"]["code"], "INVALID_PARAMS", "{pointer}");
     }
 }
+
+#[test]
+fn same_level_styles_change_explained_choices_not_legality() {
+    for (name, term, weight) in [
+        ("aggressive", "IMPROVEMENTS", 2),
+        ("defensive", "DISCARD_RISK", -6),
+        ("big_hand", "BIG_HAND", 26),
+    ] {
+        let fixture = include_str!("../examples/l5-styles.jsonl");
+        let mut engine = Engine::play();
+        let q = request(fixture, &format!("play-{name}-candidate"));
+        let base = ok(
+            &mut engine,
+            request(fixture, &format!("play-{name}-baseline")),
+        );
+        let r = ok(&mut engine, q.clone());
+        assert_eq!(r["profile"]["style"], name);
+        assert_ne!(selected(&base), selected(&r));
+        let rows = r["candidates"].as_array().unwrap();
+        let actions: Vec<_> = rows.iter().map(|c| &c["action"]).collect();
+        assert_eq!(json!(actions), q["params"]["actions"]);
+        let winner = rows.iter().find(|c| c["action"] == *selected(&r)).unwrap();
+        assert!(
+            winner["terms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["code"] == term && t["weight"] == weight)
+        );
+        assert_eq!(ok(&mut engine, q), r);
+    }
+}
+
+#[test]
+fn v2_only_infers_style_from_attributed_public_counts() {
+    let mut e = Engine::play();
+    let mut q = personal("personal-strong-l5");
+    let v1 = ok(&mut e, q.clone());
+    q["params"]["profile"]["version"] = json!(2);
+    let v2 = ok(&mut e, q.clone());
+    for field in ["inference", "baseline"] {
+        assert_eq!(v1["search"][field], v2["search"][field]);
+    }
+    assert_eq!(selected(&v1)["tile"], "9t");
+    assert_eq!(selected(&v2)["tile"], "1t");
+    for s in ["B", "C", "D"] {
+        let old = &v1["search"]["personal"][s];
+        let now = &v2["search"]["personal"][s];
+        assert!(old.get("style").is_none());
+        assert_eq!(old["current"], now["current"]);
+        assert_eq!(
+            now["style"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|x| x.as_u64().unwrap())
+                .sum::<u64>(),
+            1000
+        );
+        assert_ne!(old["weights"], now["weights"]);
+    }
+    // 本人改变打法不应泄露其他玩家的实际配置，也不改变对手风格的证据。
+    q["params"]["profile"]["style"] = json!("defensive");
+    let defender = ok(&mut e, q);
+    assert_eq!(defender["search"]["personal"], v2["search"]["personal"]);
+}
+
+#[test]
+fn styles_follow_the_seat_and_are_suppressed_when_random_or_forgotten() {
+    let mut e = Engine::play();
+    let mut q = personal("personal-only-l5");
+    q["params"]["profile"]["version"] = json!(2);
+    let full = ok(&mut e, q.clone());
+    let h = &full["search"]["personal"];
+    assert_eq!(h["A"]["random_guard"], true);
+    assert!(h["A"].get("style").is_none());
+    assert!(h["B"]["style"].is_object());
+    let mut modified = q.clone();
+    modified["params"]["wind"]["form"]["personal"]["seats"][1] =
+        json!({"chi":0,"peng":4,"outer":0,"jiang":1,"discards":3});
+    let changed = ok(&mut e, modified);
+    assert_ne!(h["B"]["style"], changed["search"]["personal"]["B"]["style"]);
+    assert_eq!(h["C"], changed["search"]["personal"]["C"]);
+    for m in 0..4 {
+        q["params"]["profile"]["perception"] = json!({"level":m});
+        let limited = ok(&mut e, q.clone());
+        for s in ["A", "B", "C"] {
+            let seat = &limited["search"]["personal"][s];
+            assert_eq!(seat["previous_hands"], 0);
+            assert!(seat.get("style").is_none());
+        }
+        let mut base = q.clone();
+        base["params"]["profile"]["version"] = json!(1);
+        assert_eq!(limited["search"], ok(&mut e, base)["search"]);
+    }
+}

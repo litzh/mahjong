@@ -141,7 +141,7 @@ pub struct Evidence {
 }
 
 // 整数查表近似 exp(-d/16)。缩放至 10000，避免平台浮点差异进入动作抽样。
-fn likelihood(logits: [i16; 3]) -> [usize; 3] {
+pub(super) fn likelihood<const N: usize>(logits: [i16; N]) -> [usize; N] {
     let peak = *logits.iter().max().unwrap();
     logits.map(|v| {
         let d = (peak - v) as usize;

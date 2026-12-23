@@ -1,5 +1,5 @@
 //! L3。来牌逐来源交给判和器，做牌方向和防守只作估计，不能改变合法动作。
-use super::{Candidate, Facts, Observation, Reason, Search};
+use super::{Candidate, Facts, Observation, Reason, Search, Style};
 use crate::{Value, model::*, score, shanten::Routes, shape, tiles::Tile};
 use serde::Serialize;
 use serde_json::json;
@@ -253,9 +253,20 @@ impl<'a> Context<'a> {
                 c.term(Reason::FanShortfall, shortfall, -2);
             }
             if let Some(big) = plan.routes.nearest_big_hand() {
-                let lead = (2 + facts.shanten - big).max(0);
+                let prefer_big = search.style == Style::BigHand && !self.late;
+                let lead = ((if prefer_big { 4 } else { 2 }) + facts.shanten - big).max(0);
                 if lead > 0 {
-                    c.term(Reason::BigHand, lead, if self.late { 1 } else { 3 });
+                    c.term(
+                        Reason::BigHand,
+                        lead,
+                        if prefer_big {
+                            26
+                        } else if self.late {
+                            1
+                        } else {
+                            3
+                        },
+                    );
                 }
             }
         } else {
@@ -389,10 +400,14 @@ impl<'a> Context<'a> {
                 } else if same {
                     danger -= 1
                 }
-                let weight = match plan.stance {
-                    Stance::Attack => 1,
-                    Stance::Balanced => 2,
-                    Stance::Defend => 4,
+                let weight = match (search.style, plan.stance) {
+                    (Style::Aggressive, _) => 1,
+                    (Style::Defensive, Stance::Attack) => 3,
+                    (Style::Defensive, Stance::Balanced) => 6,
+                    (Style::Defensive, Stance::Defend) => 10,
+                    (_, Stance::Attack) => 1,
+                    (_, Stance::Balanced) => 2,
+                    (_, Stance::Defend) => 4,
                 };
                 if t.possible_win == Some(false) {
                     c.term(Reason::LastTileExcluded, 1, 0);

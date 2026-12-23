@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bot } from 'lucide-react'
 import { Tile } from './Art'
-import { type Action, type Analysis, type Candidate, type Evaluation, type Progress, type Seat, type StabilityCheck, label, rolloutNames, seats, tileName, wind } from './model'
+import { type Action, type Analysis, type Candidate, type Evaluation, type Progress, type Seat, type StabilityCheck, type Style, styleNames, label, rolloutNames, seats, tileName, wind } from './model'
 
 function describe(a: Action) {
   if (a.use) return '吃 ' + a.use.map(tileName).join('、')
@@ -12,6 +12,7 @@ function describe(a: Action) {
 }
 const distance = (n: number) => n < 0 ? '已成型' : n + ' 向听'
 const explanations: Record<string, string> = {
+  CLAIM_PREFERENCE: '按打法风格调整吃碰意愿',
   FIRST_OPEN: '首次开口',
   NATURAL_PAIR: '保留一对 258 将',
   SPEND_LAI: '会打出癞子',
@@ -123,6 +124,10 @@ function PersonalModels({ players }: { players: SearchResult['personal'] }) {
           <div key={s}>
             <b>{wind(s)}家</b> · 本副吃 {c.chi}，碰杠 {c.peng}，牌河 {c.discards} 张
             {h.previous_hands > 0 && <div>此前 {h.previous_hands} 副 · 吃 {p.chi}，碰杠 {p.peng}，牌河 {p.discards} 张</div>}
+            {h.style && <div className="style-estimate">
+              估计风格 · {(Object.keys(styleNames) as Style[]).map((key) =>
+                styleNames[key] + ' ' + (h.style![key] / 10).toFixed(1) + '%').join('，')}
+            </div>}
             {h.random_guard ? <div>可能偏随机，沿用基础权重。</div>
               : Object.values(w).every((v) => v === 100) ? <div>暂不调整选牌权重。</div>
               : <>
@@ -274,7 +279,7 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
   return (
     <div className="simulation">
       <strong>{search.candidates} 个动作 · {search.complete_samples} 组配对模拟</strong>
-      <div>模拟打法 · {search.personal ? '个人打法 v1' : rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
+      <div>模拟打法 · {search.personal ? (version === 2 ? '风格估计 v2' : '个人打法 v1') : rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
       {review && <div className="stability">
         上限 {review.limit} 组 · 首批 {review.pilot_samples} 组
         {review.confirmation_samples ? ' · 后批 ' + review.confirmation_samples + ' 组' : '，L3 首选未落后，提前结束。'}

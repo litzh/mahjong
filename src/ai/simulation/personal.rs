@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 mod checks;
+mod styles;
 
 /// 未被认领的普通舍牌和明副露计数，不能据此得知某家有几次机会吃碰。
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -97,6 +98,8 @@ pub struct Habits {
     previous_hands: u32,
     previous: Counts,
     pub(crate) random_guard: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style: Option<styles::Distribution>,
     pub(super) weights: Weights,
 }
 
@@ -199,6 +202,7 @@ pub(super) fn estimate(
     memory: Perception,
     form: Option<Form>,
     mixes: &Seats<super::opponents::Mix>,
+    version: u32,
 ) -> Seats<Habits> {
     let complete = memory.remembers_opening();
     let history = form
@@ -220,10 +224,14 @@ pub(super) fn estimate(
             let random_guard = mixes[&s]
                 .evidence
                 .is_some_and(|e| random_guard(e.likelihood));
+            let style = (version >= 2 && complete && !random_guard)
+                .then(|| styles::estimate(current, previous))
+                .flatten();
             let weights = if random_guard {
                 Weights::NEUTRAL
             } else {
-                Weights::predict(current, previous, complete)
+                let base = Weights::predict(current, previous, complete);
+                style.map_or(base, |mix| mix.adjust(base))
             };
             (
                 s,
@@ -232,6 +240,7 @@ pub(super) fn estimate(
                     previous,
                     previous_hands: history.hands,
                     random_guard,
+                    style,
                     weights,
                 },
             )

@@ -61,7 +61,10 @@ fn reweighting_preserves_priority_and_identical_choices() {
 
 // 只有离线标注能看真实行动者的合法动作。输入特征截至其选择前，不能用动作结果更新自己。
 struct Row {
+    // 混合等级桌用等级下标，同级风格桌用 STYLES 下标。此标签只供离线拟合和分组。
     tier: usize,
+    evidence: styles::Evidence,
+    prior: bool,
     response: bool,
     guard: bool,
     current: [i32; 8],
@@ -74,6 +77,10 @@ struct Row {
 impl Row {
     fn error(&self, m: &Coefficients, history: bool) -> f64 {
         let scale = factors(m, if history { self.rolling } else { self.current });
+        self.loss(scale)
+    }
+
+    fn loss(&self, scale: [u16; 4]) -> f64 {
         let weight = |k: usize| if k == 4 { 100 } else { usize::from(scale[k]) };
         let mut totals = [0; 3];
         for &(k, w) in &self.actions {
@@ -95,11 +102,27 @@ impl Row {
     }
 }
 
-fn block(start: usize, block: usize, seed: &str) -> Vec<Row> {
+#[derive(Default)]
+struct Corpus {
+    rows: Vec<Row>,
+    totals: [styles::Evidence; 4],
+}
+
+const STYLES: [crate::ai::Style; 4] = {
+    use crate::ai::Style::*;
+    [Balanced, Aggressive, Defensive, BigHand]
+};
+
+fn block(start: usize, block: usize, seed: &str, strategy: Option<Strategy>) -> Corpus {
+    use crate::{
+        competition::{Hand, Progress},
+        score::Outcome,
+    };
+    let mut progress = Progress::default();
     let mut form = Form::default();
     let mut history = History::default();
     let mut data = vec![];
-    let mut levels = [0, 1, 2, block % 3];
+    let mut levels = [0, 1, 2, if strategy.is_some() { 3 } else { block % 3 }];
     tiles::shuffle(
         &mut tiles::stream_rng(seed, block as u64).unwrap(),
         &mut levels,
@@ -107,6 +130,7 @@ fn block(start: usize, block: usize, seed: &str) -> Vec<Row> {
     for i in 0..16 {
         let mut g = Game::create(&json!({
             "game_id": "fit", "ruleset": RULESET, "dealer": SEATS[i % 4],
+            "previous_jin_ding":progress.previous,
             "setup": {
                 "kind": "seeded", "shuffle": tiles::SHUFFLE,
                 "seed": (start + 16 * block + i).to_string()
@@ -116,16 +140,33 @@ fn block(start: usize, block: usize, seed: &str) -> Vec<Row> {
         while !g.ended() {
             g.step_with(|game, s, phase| {
                 let tier = levels[s.index()];
-                let bot = Profile::new(
-                    [Strategy::Basic, Strategy::Heuristic, Strategy::Intermediate][tier],
-                );
+                let bot = if let Some(strategy) = strategy {
+                    let mut p = Profile::new(strategy);
+                    p.style = STYLES[tier];
+                    if strategy == Strategy::Personalized {
+                        p.version = 1;
+                        p.budget.candidates = 2;
+                        p.budget.samples = 4;
+                    }
+                    p
+                } else {
+                    Profile::new(
+                        [Strategy::Basic, Strategy::Heuristic, Strategy::Intermediate][tier],
+                    )
+                };
                 let input = DecisionInput {
                     seat: s,
                     rev: game.rev,
                     position: &game.position(Some(s)),
                     legal_actions: &game.legal(s),
                 };
-                let action = bot.evaluate(&input)?.select(seed)?.unwrap();
+                let wind = strategy
+                    .map(|_| game.wind_context(progress.context()))
+                    .transpose()?;
+                let action = bot
+                    .evaluate_with_wind(&input, seed, wind)?
+                    .select(seed)?
+                    .unwrap();
                 if input.legal_actions.len() <= 1 {
                     return Ok(action);
                 }
@@ -143,6 +184,8 @@ fn block(start: usize, block: usize, seed: &str) -> Vec<Row> {
                 let mix = strength::V8.estimate(river, groups, past[s.index()], form.hands, 8);
                 data.push(Row {
                     tier,
+                    evidence: styles::combine(now, history.seats[s.index()]),
+                    prior: history.hands > 0,
                     response: phase != Phase::Turn,
                     guard: random_guard(mix.evidence.unwrap().likelihood),
                     current: features(now, Counts::default(), true),
@@ -165,32 +208,66 @@ fn block(start: usize, block: usize, seed: &str) -> Vec<Row> {
             .unwrap();
         }
         let public = g.position(None);
-        form.observe(strength::completed(&public));
-        history.add(
-            SEATS.map(|s| Counts::observe(public.groups(s), public.rivers[&s].iter().copied())),
-        );
+        if strategy.is_some() {
+            let outcome = Outcome::read(&g.summary()["outcome"], SEATS[0]).unwrap();
+            let mut hand = Hand::new(SEATS[i % 4], &outcome);
+            hand.observe(&public);
+            progress.record(public.rules, &hand).unwrap();
+            form = progress.context().form.unwrap();
+            history = form.personal.unwrap();
+        } else {
+            form.observe(strength::completed(&public));
+            history.add(
+                SEATS.map(|s| Counts::observe(public.groups(s), public.rivers[&s].iter().copied())),
+            );
+        }
     }
-    data
+    let mut totals = [[0; 5]; 4];
+    for (i, seat) in history.seats.iter().enumerate() {
+        totals[levels[i]] = seat.evidence();
+    }
+    Corpus { rows: data, totals }
 }
 
 fn corpus(start: usize, blocks: usize, seed: &str) -> Vec<Row> {
+    play(start, blocks, seed, None).rows
+}
+
+fn play(start: usize, blocks: usize, seed: &str, strategy: Option<Strategy>) -> Corpus {
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..10)
             .map(|j| {
                 scope.spawn(move || {
                     (j..blocks)
                         .step_by(10)
-                        .flat_map(|i| block(start, i, seed))
+                        .map(|i| block(start, i, seed, strategy))
                         .collect::<Vec<_>>()
                 })
             })
             .collect();
-        workers
-            .into_iter()
-            .flat_map(|t| t.join().unwrap())
-            .collect()
+        let mut out = Corpus::default();
+        for c in workers.into_iter().flat_map(|t| t.join().unwrap()) {
+            out.extend(c);
+        }
+        out
     })
 }
+
+impl Corpus {
+    fn extend(&mut self, other: Corpus) {
+        self.rows.extend(other.rows);
+        for (a, b) in self
+            .totals
+            .iter_mut()
+            .flatten()
+            .zip(other.totals.into_iter().flatten())
+        {
+            *a += b;
+        }
+    }
+}
+
+mod calibration;
 
 // 针对两种观察长度共同最小化多分类 Brier 误差，固定顺序、步长与正则项。
 #[test]
@@ -264,4 +341,27 @@ fn validate_personal() {
             assert!(sums[2] < sums[0]);
         }
     }
+}
+
+#[test]
+fn styles_use_no_hidden_identity_and_bound_extreme_counts() {
+    let empty = Counts::default();
+    assert!(styles::estimate(empty, empty).is_none());
+    for x in [[0; 5], [1, 0, 0, 1, 0], [0, 4_000_000, 0, 0, 136_000_000]] {
+        let parts = styles::probabilities(styles::RATES, styles::DIVISOR, x);
+        assert_eq!(parts.iter().sum::<u16>(), 1000);
+        let adjusted = styles::adjusted([50, 100, 180, 200], parts, styles::CORRECTIONS);
+        assert!(adjusted.iter().all(|n| (50..=200).contains(n)));
+    }
+    let counts = Counts {
+        chi: 8,
+        peng: 6,
+        discards: 45,
+        outer: 15,
+        jiang: 8,
+    };
+    assert_eq!(
+        styles::estimate(counts, empty),
+        styles::estimate(empty, counts)
+    );
 }

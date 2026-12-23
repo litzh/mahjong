@@ -413,6 +413,10 @@ dialog::backdrop {
 .l4-budget .bot-seats {
   margin-top: 0;
 }
+.bot-seats .style-select {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
 .rollout-settings {
   display: grid;
   grid-template-columns: auto minmax(0, 1.35fr) minmax(0, 1fr);

@@ -9,6 +9,8 @@ import {
   type Players,
   type Policy,
   type Seat,
+  type Style,
+  styleNames,
   type Table,
   api,
   defaults,
@@ -95,6 +97,18 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
         : { version: 4, budget: { samples: 8, candidates: 3, max_steps: 256 } }]
     })) as BySeat<Simulation>,
   )
+  const [styles, setStyles] = useState<BySeat<Style>>(() =>
+    Object.fromEntries(seats.map((s) => {
+      const p = t.session.players[s]
+      return [s, p.type === 'ai' ? p.style ?? 'balanced' : 'balanced']
+    })) as BySeat<Style>,
+  )
+  const [models, setModels] = useState<BySeat<number>>(() =>
+    Object.fromEntries(seats.map((s) => {
+      const p = t.session.players[s]
+      return [s, p.type === 'ai' && p.level === 5 ? p.version : 1]
+    })) as BySeat<number>,
+  )
   const [policies, setPolicies] = useState<BySeat<Policy>>(() =>
     Object.fromEntries(seats.map((s) => {
       const p = t.session.players[s]
@@ -102,6 +116,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
     })) as BySeat<Policy>,
   )
   const bots = seats.filter((s) => s !== cfg.human)
+  const styled = bots.filter((s) => levels[policies[s]] >= 3)
   const searching = bots.filter((s) => levels[policies[s]] >= 4)
   const common = bots.every((s) => policies[s] === policies[bots[0]]) ? policies[bots[0]] : null
   const [individual, expand] = useState(!common)
@@ -112,6 +127,8 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
     // 换座时，被替换的机器人随之换到原来的真人座位。
     setPolicies({ ...policies, [cfg.human]: policies[s], [s]: policies[cfg.human] })
     setSimulations({ ...simulations, [cfg.human]: simulations[s], [s]: simulations[cfg.human] })
+    setStyles({ ...styles, [cfg.human]: styles[s], [s]: styles[cfg.human] })
+    setModels({ ...models, [cfg.human]: models[s], [s]: models[cfg.human] })
     setMemory({ ...memory, [cfg.human]: memory[s], [s]: memory[cfg.human] })
     set({ ...cfg, human: s })
   }
@@ -137,8 +154,9 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
         const players = Object.fromEntries(seats.map((s) => [
           s, s === cfg.human ? { type: 'human' } : {
             type: 'ai', level: levels[policies[s]], perception: memory[s],
+            ...(levels[policies[s]] >= 3 && { style: styles[s] }),
             ...(policies[s] === 'monte_carlo' && simulations[s]),
-            ...(policies[s] === 'personalized' && { version: 1, budget: simulations[s].budget }),
+            ...(policies[s] === 'personalized' && { version: models[s], budget: simulations[s].budget }),
           },
         ]))
         run('new', { config: { ...cfg, policy: common ?? cfg.policy }, players })
@@ -187,9 +205,24 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           ))}
         </div>
       )}
+      {styled.length > 0 && (
+        <div className="l4-budget">
+          <h3>打法风格 <small>影响机器人自己的开口、做牌与防守选择。</small></h3>
+          <div className="bot-seats">
+            {styled.map((s) => (
+              <label key={s} className="style-select">{wind(s)}家
+                <select aria-label={wind(s) + '家打法风格'} value={styles[s]}
+                  onChange={(e) => setStyles({ ...styles, [s]: e.target.value as Style })}>
+                  {Object.entries(styleNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       {searching.length > 0 && (
         <div className="l4-budget">
-          <h3>模拟打法与组数 <small>L4 默认使用「比赛名次」。L5 依据本副公开行为和同一风内的历史调整各家打法。L4 v7 起和 L5 的组数为上限。</small></h3>
+          <h3>模拟打法与组数 <small>L4 默认使用「比赛名次」。L5 v2 根据公开记录估计对手风格。L4 v7 起和 L5 的组数为上限。</small></h3>
           <div className="bot-seats">
             {searching.map((s) => {
               const personal = policies[s] === 'personalized'
@@ -197,7 +230,10 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
               return (
                 <div key={s} className="rollout-settings">
                   <span>{wind(s)}家</span>
-                  {personal ? <span>个人打法 v1</span> : <select
+                  {personal ? <select aria-label={wind(s) + '家对手模型'} value={models[s]}
+                    onChange={(e) => setModels({ ...models, [s]: Number(e.target.value) })}>
+                    <option value={1}>个人打法 v1</option><option value={2}>风格估计 v2</option>
+                  </select> : <select
                     aria-label={wind(s) + '家模拟打法'}
                     value={version}
                     onChange={(e) => setSimulations({ ...simulations, [s]: { version: Number(e.target.value), budget } })}

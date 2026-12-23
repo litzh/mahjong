@@ -39,6 +39,7 @@ impl Strategy {
     fn latest_version(self) -> u32 {
         match self {
             Self::MonteCarlo => 9,
+            Self::Personalized => 2,
             _ => 1,
         }
     }
@@ -47,6 +48,7 @@ impl Strategy {
     fn default_version(self) -> u32 {
         match self {
             Self::MonteCarlo => 4,
+            Self::Personalized => 1,
             _ => self.latest_version(),
         }
     }
@@ -60,11 +62,29 @@ impl Strategy {
     }
 }
 
+/// L3 及以上的手牌评价风格。与对手模型推测出的打法分开存储。
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    #[default]
+    Balanced,
+    Aggressive,
+    Defensive,
+    BigHand,
+}
+
+impl Style {
+    fn supports(self, strategy: Strategy) -> bool {
+        self == Self::Balanced || strategy == Strategy::Intermediate || strategy.searches()
+    }
+}
+
 /// 策略和记忆相互独立，原有配置默认完整感知。
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "Preset", into = "Preset")]
 pub struct Profile {
     pub strategy: Strategy,
+    pub style: Style,
     pub version: u32,
     pub perception: Perception,
     pub budget: Budget,
@@ -82,8 +102,8 @@ struct Preset {
     budget: Option<Budget>,
     #[serde(default, deserialize_with = "provided")]
     strategy: Option<Strategy>,
-    #[serde(default = "balanced")]
-    style: String,
+    #[serde(default)]
+    style: Style,
     #[serde(default, deserialize_with = "provided")]
     version: Option<u32>,
     #[serde(
@@ -97,9 +117,6 @@ fn provided<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
-}
-fn balanced() -> String {
-    "balanced".into()
 }
 impl TryFrom<Preset> for Profile {
     type Error = &'static str;
@@ -121,7 +138,7 @@ impl TryFrom<Preset> for Profile {
         }
         let version = p.version.unwrap_or_else(|| strategy.default_version());
         if !(1..=strategy.latest_version()).contains(&version)
-            || p.style != "balanced"
+            || !p.style.supports(strategy)
             || p.strategy.is_some_and(|s| s != strategy.algorithm())
         {
             return Err("不支持的策略版本、等级或风格组合");
@@ -129,6 +146,7 @@ impl TryFrom<Preset> for Profile {
         Ok(Self {
             strategy,
             version,
+            style: p.style,
             perception: p.perception,
             budget: p.budget.unwrap_or_default(),
         })
@@ -139,6 +157,7 @@ impl From<Profile> for Preset {
         Profile {
             strategy,
             version,
+            style,
             perception,
             budget,
         }: Profile,
@@ -154,7 +173,7 @@ impl From<Profile> for Preset {
             },
             strategy: Some(strategy.algorithm()),
             budget: strategy.searches().then_some(budget),
-            style: balanced(),
+            style,
             version: Some(version),
             perception,
         }
@@ -201,6 +220,7 @@ pub enum Reason {
     FollowUp,
     BigHand,
     ClaimPotential,
+    ClaimPreference,
     IsolatedHonor,
     LastTileExcluded,
     FanShortfall,
@@ -281,6 +301,7 @@ impl Profile {
         Self {
             strategy,
             version: strategy.default_version(),
+            style: Style::Balanced,
             perception: Perception::FULL,
             budget: Budget::default(),
         }
@@ -341,8 +362,10 @@ impl Profile {
         if reference.is_some() && (self.strategy != Strategy::MonteCarlo || self.version != 5) {
             return Err(invalid("已知对手等级仅用于 L4 v5 离线对照"));
         }
-        if !(1..=self.strategy.latest_version()).contains(&self.version) {
-            return Err(invalid("不支持的策略版本"));
+        if !(1..=self.strategy.latest_version()).contains(&self.version)
+            || !self.style.supports(self.strategy)
+        {
+            return Err(invalid("不支持的策略版本或风格"));
         }
         if input.position.seat() != Some(input.seat) {
             return Err(invalid("策略座位与局面视角不符"));
@@ -357,7 +380,7 @@ impl Profile {
         let mut search = None;
         match self.strategy {
             Strategy::MonteCarlo | Strategy::Personalized => {
-                heuristic::evaluate(&observed, &mut candidates, true)?;
+                heuristic::evaluate(&observed, &mut candidates, true, self.style)?;
                 search = simulation::policy::evaluate(
                     self,
                     &observed,
@@ -372,6 +395,7 @@ impl Profile {
                 &observed,
                 &mut candidates,
                 self.strategy == Strategy::Intermediate,
+                self.style,
             )?,
             Strategy::Uniform | Strategy::Basic => {
                 let reasons = if self.strategy == Strategy::Uniform {

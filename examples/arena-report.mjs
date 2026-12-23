@@ -9,13 +9,16 @@ const points = q => q.num / q.den
 const rate = stat => `${stat.count}（${(stat.rate * 100).toFixed(1)}%）`
 const arms = ['candidate', 'baseline']
 
+const styleName = p => ({ balanced: '均衡', aggressive: '进攻', defensive: '防守', big_hand: '做大牌' })[p.style] ?? '均衡'
+const styleLabel = p => p.style && p.style !== 'balanced' ? ' · ' + styleName(p) : ''
+const modelName = p => p.version === 2 ? '风格估计' : '个人打法'
 function profile(p, known = false) {
   const count = { none: '忽略弃牌', recent: '近期弃牌', approximate: '近似计牌', exact: '准确计牌' }
   const memory = p.perception ? count[p.perception.discard_count] : '完整感知'
   const budget = p.budget ? ` · ${p.budget.candidates} 候选 × ${p.level === 5 || p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组 × ${p.budget.max_steps} 步` : ''
   const names = ['','基础随机','牌形攻防','持牌推断','统一攻防与比赛名次',known ? '已知等级（离线）' : '分家估计','分家模拟与行为校准','分批复核与强手风险检查','全求人新规重训与分批复核','攻防评估与即时点炮预测']
-  const model = p.level === 5 ? ` v${p.version} 个人打法` : p.level === 4 ? ` v${p.version} ${names[p.version] ?? ''}` : ''
-  return `L${p.level}${model} · ${memory}${budget}`
+  const model = p.level === 5 ? ` v${p.version} ${modelName(p)}` : p.level === 4 ? ` v${p.version} ${names[p.version] ?? ''}` : ''
+  return `L${p.level}${model}${styleLabel(p)} · ${memory}${budget}`
 }
 
 function download(name, label, requests) {
@@ -68,7 +71,7 @@ function table(headers, rows) {
 
 // 只比较使用相同模拟预算和感知的策略。按副和按风分别定标，中心竖线为零。
 function comparisonChart(rows, unit) {
-  const name = p => `L${p.level} v${p.version}`
+  const name = p => `L${p.level} v${p.version}${styleLabel(p)}`
   const extent = Math.max(1, ...rows.flatMap(({ s }) => s.paired.ci95.map(Math.abs)))
   const x = value => 88 + 82 * value / extent
   const body = rows.map(({ c, s }) => {
@@ -79,7 +82,7 @@ function comparisonChart(rows, unit) {
       `<path d="M${x(lo)} 12H${x(hi)}" stroke="${color}" stroke-width="3"/>` +
       `<circle cx="${x(delta)}" cy="12" r="5" fill="${color}"/></svg>`
     const net = a => fmt(a.wind?.mean_net ?? a.mean_net)
-    const label = c.opponents.map(p => 'L' + p.level).join(' / ')
+    const label = c.opponents.map(p => 'L' + p.level + styleLabel(p)).join(' / ')
     return `<tr><td>${escape(label)}</td><td>${escape(c.wall_seeds[0])}</td><td>${s.pairs}</td>` +
       `<td>${net(s.candidate)}</td><td>${escape(name(c.baseline) + historyLabel(c))} · ${net(s.baseline)}</td>` +
       `<td><b>${signed(delta)}</b></td><td>${line}</td><td>[${signed(lo)}, ${signed(hi)}]</td></tr>`
@@ -278,20 +281,29 @@ const sections = []
 const comparisons = []
 const reviews = []
 const personal = []
+const playStyles = []
 const defense = []
 const retrained = []
 const modelGroups = new Map()
 const calibrated = new Map()
-const short = (p, known = false) => p.level === 4
+const short = (p, known = false) => (p.level === 4
   ? `L4 v${p.version}${known ? ' 已知等级' : p.version === 9 ? ' 攻防评估' : p.version === 8 ? ' 新规重训' : p.version === 7 ? ' 稳定模拟' : p.version === 6 ? ' 行为校准' : p.version === 5 ? ' 分家估计' : p.version === 4 ? ' 统一攻防' : ''} · ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组`
-  : p.level === 5 ? `L5 v${p.version} 个人打法 · 最多 ${p.budget.samples} 组` : 'L' + p.level
+  : p.level === 5 ? `L5 v${p.version} ${modelName(p)} · 最多 ${p.budget.samples} 组` : 'L' + p.level) + styleLabel(p)
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue
   const response = JSON.parse(line)
   sections.push(section(response))
   if (response.result?.status !== 'ok') continue
   const { config: c, summary: s, timing } = response.result
-  if (c.candidate.level === 5 && c.candidate.version === 1 && s.paired.ci95 &&
+  if (c.candidate.style !== c.baseline.style && s.paired.ci95 &&
+      JSON.stringify({ ...c.candidate, style: c.baseline.style }) === JSON.stringify(c.baseline)) {
+    playStyles.push([
+      response.id, c.match_mode === 'one_wind' ? '每风' : '每副', short(c.candidate), short(c.baseline), s.pairs,
+      rate(s.candidate.attack.hu), rate(s.candidate.defense.dian_pao),
+      signed(s.paired.mean_delta), s.paired.ci95.map(signed).join(' 至 '),
+    ])
+  }
+  if (c.candidate.level === 5 && c.candidate.style === c.baseline.style && s.paired.ci95 &&
       (c.baseline.level === 5 || (c.baseline.level === 4 && c.baseline.version === 9)) &&
       JSON.stringify(c.candidate.perception) === JSON.stringify(c.baseline.perception) &&
       JSON.stringify(c.candidate.budget) === JSON.stringify(c.baseline.budget)) {
@@ -336,11 +348,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     turn ? fmt(turn.median_us / 1000) + ' / ' + fmt(turn.p95_us / 1000) : '—',
   ])
 }
+if (playStyles.length) {
+  console.log('<article><h2>同级打法风格对照</h2><p>每组只改变目标位风格。和牌和点炮统计候选侧，分差按该组的单副或整风净分计算。沿用同一批牌墙的多组对照会重复使用基线。</p>')
+  console.log(table(['实验', '单位', '候选风格', '基线', '配对', '和牌', '点炮', '平均分差', '95% 区间'], playStyles))
+  console.log('</article>')
+}
 if (personal.length) {
   console.log('<article><h2>L5 个人打法与自我对战</h2><p>圆点表示净分差，横线表示按牌墙整组抽样的 95% 区间。相同策略的自身对照用于检查复现性。同一批牌墙的多项对照不能累加为独立样本。</p>')
   for (const wind of [false, true]) {
-    const rows = personal.filter(({ c }) => (c.match_mode === 'one_wind') === wind)
-    if (rows.length) console.log(comparisonChart(rows, wind ? '风' : '副'))
+    for (const candidate of new Set(personal.map(({ c }) => JSON.stringify(c.candidate)))) {
+      const rows = personal.filter(({ c }) => JSON.stringify(c.candidate) === candidate && (c.match_mode === 'one_wind') === wind)
+      if (rows.length) {
+        console.log('<p>' + escape(profile(rows[0].c.candidate)) + '</p>')
+        console.log(comparisonChart(rows, wind ? '风' : '副'))
+      }
+    }
   }
   console.log('</article>')
 }

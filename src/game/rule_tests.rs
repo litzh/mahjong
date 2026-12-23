@@ -609,6 +609,19 @@ fn rain_strategy_keeps_deal_in_probability_separate_from_payment() {
         Profile::new(Strategy::Heuristic),
         Profile::new(Strategy::Intermediate),
         profile,
+        Profile {
+            style: ai::Style::Aggressive,
+            ..Profile::new(Strategy::Intermediate)
+        },
+        Profile {
+            style: ai::Style::BigHand,
+            ..profile
+        },
+        Profile {
+            style: ai::Style::Defensive,
+            version: 2,
+            ..Profile::new(Strategy::Personalized)
+        },
     ] {
         let result = g.evaluate(D, bot, "9150", None).unwrap();
         let c = result

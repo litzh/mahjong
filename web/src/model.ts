@@ -5,6 +5,8 @@ export type Seat = (typeof seats)[number]
 export type BySeat<T> = Record<Seat, T>
 export const policyName = { uniform: '完全随机', basic: '基础随机', heuristic: '初级 AI', intermediate: '中级 AI', monte_carlo: '高级 AI', personalized: '对手建模' }
 export type Policy = keyof typeof policyName
+export const styleNames = { balanced: '均衡', aggressive: '进攻', defensive: '防守', big_hand: '做大牌' } as const
+export type Style = keyof typeof styleNames
 export const levels = { uniform: 0, basic: 1, heuristic: 2, intermediate: 3, monte_carlo: 4, personalized: 5 } as const
 export type Perception = {
   discard_owner_memory: number | null
@@ -19,6 +21,7 @@ export type Players = BySeat<{ type: 'human' } | {
   type: 'ai'
   strategy: 'uniform' | 'basic' | 'heuristic' | 'monte_carlo' | 'personalized'
   level: 0 | 1 | 2 | 3 | 4 | 5
+  style?: Style
   version: keyof typeof rolloutNames
   budget?: Budget
   perception?: Perception
@@ -164,7 +167,8 @@ export function seatStrategy(t: Table, s: Seat) {
   const p = t.session.players[s]
   if (p.type === 'human') return '我'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
-  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.level === 5 || p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + (p.level === 5 ? '个人打法 v1' : rolloutNames[p.version]) : '')
+  const style = p.style && p.style !== 'balanced' ? ' · ' + styleNames[p.style] : ''
+  return policyName[seatPolicy(p)] + style + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.level === 5 || p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + (p.level === 5 ? (p.version === 2 ? '风格估计 v2' : '个人打法 v1') : rolloutNames[p.version]) : '')
 }
 export type Judgment = {
   can_hu: boolean | null
@@ -240,6 +244,7 @@ export type Evaluation = {
       previous: PublicCounts
       previous_hands: number
       random_guard: boolean
+      style?: Record<Style, number>
       weights: { chi: number; peng: number; outer: number; jiang: number }
     }>>
     opponents?: Partial<BySeat<{

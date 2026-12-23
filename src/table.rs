@@ -340,16 +340,19 @@ impl Table {
         self.advice_l4_with_version(None)
     }
     pub fn advice_l4_with_version(&self, version: Option<u32>) -> Result<Value> {
-        let mut profile = ai::Profile::new(Policy::MonteCarlo);
+        self.advice_search(Policy::MonteCarlo, version)
+    }
+    pub fn advice_l5(&self) -> Result<Value> {
+        self.advice_l5_with_version(None)
+    }
+    pub fn advice_l5_with_version(&self, version: Option<u32>) -> Result<Value> {
+        self.advice_search(Policy::Personalized, version)
+    }
+    fn advice_search(&self, policy: Policy, version: Option<u32>) -> Result<Value> {
+        let mut profile = ai::Profile::new(policy);
         if let Some(v) = version {
             profile.version = v;
         }
-        self.advice_search(profile)
-    }
-    pub fn advice_l5(&self) -> Result<Value> {
-        self.advice_search(ai::Profile::new(Policy::Personalized))
-    }
-    fn advice_search(&self, profile: ai::Profile) -> Result<Value> {
         let human = self.session.config.human;
         if self.ended() || !Self::waits_for_player(&self.game.legal(human)) {
             return Ok(Value::Null);

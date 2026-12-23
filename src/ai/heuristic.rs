@@ -1,6 +1,6 @@
 //! L2 和 L3。把所有候选比较到舍牌后或补牌前的 13 个组合位置。
 //! 候选只移动已见实牌，因此共用起始视角的库存。绝不从真实牌墙试摸。
-use super::{Candidate, Observation, Reason};
+use super::{Candidate, Observation, Reason, Style};
 use crate::{
     Result, analysis, game, invalid,
     model::*,
@@ -70,6 +70,7 @@ impl Candidate {
 
 struct Search<'a> {
     root: &'a Position,
+    style: Style,
     seat: Seat,
     map: Mapping,
     known: Counts,
@@ -78,7 +79,7 @@ struct Search<'a> {
     tactics: Option<tactics::Context<'a>>,
 }
 impl<'a> Search<'a> {
-    fn new(input: &'a Observation<'_>, intermediate: bool) -> Result<Self> {
+    fn new(input: &'a Observation<'_>, intermediate: bool, style: Style) -> Result<Self> {
         let root = input.position.as_ref();
         let seat = input.seat;
         let map = root.mapping().ok_or_else(|| invalid("缺少指示牌"))?;
@@ -107,6 +108,7 @@ impl<'a> Search<'a> {
         }
         Ok(Self {
             root,
+            style,
             seat,
             map,
             known: input.counts()?,
@@ -203,7 +205,11 @@ impl<'a> Search<'a> {
                 Improvements
             },
             f.unseen_total,
-            1,
+            if self.style == Style::Aggressive {
+                2
+            } else {
+                1
+            },
         );
         if self.tactics.is_none()
             && let Some(live) = f.live_waits
@@ -216,7 +222,12 @@ impl<'a> Search<'a> {
                 FirstOpen,
                 1,
                 if self.tactics.is_some() {
-                    40
+                    match self.style {
+                        Style::Aggressive => 60,
+                        Style::Defensive => 16,
+                        Style::BigHand => 12,
+                        Style::Balanced => 40,
+                    }
                 } else if f.shanten == 0 {
                     36
                 } else {
@@ -408,6 +419,15 @@ impl<'a> Search<'a> {
                 let mut c = best.ok_or_else(|| invalid("吃碰后缺少合法动作"))?;
                 c.facts.as_mut().unwrap().follow_up = Some(c.action);
                 c.action = a.clone();
+                // 只奖惩本次吃碰，后续舍牌已用同一风格评估。
+                match self.style {
+                    Style::Aggressive => c.term(Reason::ClaimPreference, 1, 18),
+                    Style::Defensive => c.term(Reason::ClaimPreference, 1, -22),
+                    Style::BigHand if matches!(a, Chi { .. }) => {
+                        c.term(Reason::ClaimPreference, 1, -12)
+                    }
+                    _ => (),
+                }
                 c.reasons.push(Reason::FollowUp);
                 Ok(c)
             }
@@ -503,6 +523,7 @@ pub(super) fn evaluate(
     input: &Observation<'_>,
     candidates: &mut [Candidate],
     intermediate: bool,
+    style: Style,
 ) -> Result<()> {
     if candidates.is_empty() {
         return Ok(());
@@ -548,7 +569,7 @@ pub(super) fn evaluate(
         candidates[0].reasons.push(Reason::OnlyAction);
         return Ok(());
     }
-    let search = Search::new(input, intermediate)?;
+    let search = Search::new(input, intermediate, style)?;
     let mut solver = Solver::new(p, s);
     for c in candidates.iter_mut() {
         *c = search.candidate(p, &c.action, &mut solver)?;
@@ -593,7 +614,7 @@ pub(crate) fn overview(p: &Position, s: Seat) -> Result<serde_json::Value> {
         },
         super::Perception::FULL,
     )?;
-    let search = Search::new(&observed, false)?;
+    let search = Search::new(&observed, false, Style::Balanced)?;
     let mut solver = Solver::new(p, s);
     if p.hand.as_ref().unwrap().len() + 3 * p.groups(s).len() == 13 {
         return Ok(serde_json::json!(search.facts(p, &mut solver, false)));
