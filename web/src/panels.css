@@ -708,6 +708,15 @@ dialog:has(.rule-settings) {
   padding: 6px 3px;
   font-size: 13px;
 }
+.rollout-level {
+  display: grid;
+  grid-template-columns: 1.15fr repeat(4, 1fr);
+  gap: 2px;
+}
+.rollout-level button {
+  padding-inline: 1px;
+  font-size: 12px;
+}
 .simulation {
   margin: 0 0 12px;
   padding: 10px 12px;

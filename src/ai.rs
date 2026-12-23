@@ -33,7 +33,7 @@ pub enum Strategy {
 impl Strategy {
     fn latest_version(self) -> u32 {
         match self {
-            Self::MonteCarlo => 7,
+            Self::MonteCarlo => 8,
             _ => 1,
         }
     }

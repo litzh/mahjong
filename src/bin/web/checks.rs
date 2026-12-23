@@ -626,7 +626,7 @@ fn advanced_advice_and_replay_use_only_the_human_view_and_frozen_budget() {
     assert_eq!(player["budget"]["max_steps"], 256);
     assert_eq!(player["strategy"], "monte_carlo");
     assert_eq!(player["version"], 4);
-    for version in [1, 2, 3, 5, 6, 7] {
+    for version in [1, 2, 3, 5, 6, 7, 8] {
         let mut legacy = before.clone();
         legacy["session"]["players"]["B"]["version"] = json!(version);
         let old = Table::restore(new_id(), &legacy, None).unwrap();
@@ -717,14 +717,25 @@ fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
                     calibrated
                 );
                 let mut saved = t.archive();
+                let updated = t.advice_l4_with_version(Some(8)).unwrap();
+                assert_eq!(
+                    Table::restore(new_id(), &saved, None)
+                        .unwrap()
+                        .advice_l4_with_version(Some(8))
+                        .unwrap(),
+                    updated
+                );
                 let mut bad = saved.clone();
                 bad["session"]["history"][0]["reading"][0][1] = json!(65);
                 assert!(Table::restore(new_id(), &bad, None).is_err());
+                let mut bad = saved.clone();
+                bad["session"]["history"][0]["reading_v8"] =
+                    json!([[65, 0], [0, 0], [0, 0], [0, 0]]);
+                assert!(Table::restore(new_id(), &bad, None).is_err());
                 // 旧档没有公开观察摘要，不能从上副赢家或输赢分倒推出对手水平。
-                saved["session"]["history"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("reading");
+                let round = saved["session"]["history"][0].as_object_mut().unwrap();
+                round.remove("reading");
+                round.remove("reading_v8");
                 let legacy = Table::restore(new_id(), &saved, None).unwrap();
                 let old = legacy.advice_l4_with_version(Some(6)).unwrap();
                 assert_eq!(

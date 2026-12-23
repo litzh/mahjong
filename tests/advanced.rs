@@ -136,7 +136,7 @@ fn budgets_are_bounded_frozen_and_non_recursive() {
         json!({"level":3,"budget":{}}),
         json!({"level":3,"version":2}),
         json!({"level":4,"version":0}),
-        json!({"level":4,"version":8}),
+        json!({"level":4,"version":9}),
         json!({"level":4,"known_levels":true}),
         json!({"level":4,"version":null}),
         json!({"model":"adaptive"}),
@@ -646,6 +646,60 @@ fn calibrated_rollouts_separate_level_estimates_from_the_actual_budget() {
 }
 
 #[test]
+fn retrained_opponents_change_the_rollout_without_changing_the_deal_or_candidates() {
+    let mut e = Engine::play();
+    let data = include_str!("../examples/l4-retrained.jsonl");
+    let mut q = request(data, "mixed-v7");
+    let old = ok(&mut e, q.clone());
+    q["params"]["profile"]["version"] = json!(8);
+    let updated = ok(&mut e, q);
+    assert_eq!(updated, ok(&mut e, request(data, "mixed-v8")));
+    assert_eq!(old["profile"]["budget"], updated["profile"]["budget"]);
+    for field in ["inference", "baseline", "candidates"] {
+        assert_eq!(old["search"][field], updated["search"][field]);
+    }
+    for (r, pick, samples) in [(&old, "pass", 8), (&updated, "peng", 4)] {
+        assert_eq!(r["search"]["complete_samples"], samples);
+        let chosen = r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["probability"] == 1.)
+            .unwrap();
+        assert_eq!(chosen["action"]["type"], pick);
+    }
+}
+
+#[test]
+fn v8_uses_its_own_history_and_respects_limited_memory() {
+    let mut e = Engine::play();
+    let mut q = strength("history");
+    q["params"]["profile"]["version"] = json!(7);
+    let original = ok(&mut e, q.clone());
+    let prior = json!([[0, 0], [0, 0], [-96, 96], [0, 0]]);
+    q["params"]["wind"]["form"]["logits_v8"] = prior.clone();
+    assert_eq!(ok(&mut e, q.clone()), original);
+
+    q["params"]["profile"]["version"] = json!(8);
+    let updated = ok(&mut e, q.clone());
+    let c = &updated["search"]["opponents"]["C"]["evidence"];
+    assert_eq!(c["previous_hands"], 3);
+    assert_eq!(c["likelihood"][1], 10000);
+    // 没有 v8 摘要的存档沿用唯一一份已知历史。
+    let mut legacy = q.clone();
+    legacy["params"]["wind"]["form"]
+        .as_object_mut()
+        .unwrap()
+        .remove("logits_v8");
+    legacy["params"]["wind"]["form"]["logits"] = prior;
+    assert_eq!(ok(&mut e, legacy), updated);
+    q["params"]["profile"]["perception"] = json!({"level":3});
+    let limited = ok(&mut e, q.clone());
+    q["params"]["wind"].as_object_mut().unwrap().remove("form");
+    assert_eq!(ok(&mut e, q), limited);
+}
+
+#[test]
 fn short_memory_cannot_recover_the_history_or_the_start_of_the_river() {
     let mut e = Engine::play();
     for level in 0..4 {
@@ -682,6 +736,7 @@ fn invalid_behavior_history_and_actual_profiles_are_not_accepted() {
         ("hands", json!(-1)),
         ("logits", json!([[0, 97], [0, 0], [0, 0], [0, 0]])),
         ("logits", json!([[0, 0]])),
+        ("logits_v8", json!([[0, 0], [0, 0], [-97, 0], [0, 0]])),
         ("actual_levels", json!([3, 1, 2, 3])),
     ] {
         let mut q = strength("history");
@@ -722,7 +777,7 @@ fn strong_table_seed_sensitivity() {
     let mut e = Engine::play();
     let mut q = strength("strong-v6");
     for samples in [8, 32] {
-        for version in [4, 5, 6, 7] {
+        for version in [4, 5, 6, 7, 8] {
             q["params"]["profile"] =
                 json!({"level":4,"version":version,"budget":{"samples":samples}});
             let mut frequencies = BTreeMap::new();

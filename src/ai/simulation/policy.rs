@@ -158,8 +158,12 @@ pub(in crate::ai) fn evaluate(
     };
     search.inference = sampler.signals().cloned();
     if profile.version >= 6 {
-        search.opponents =
-            Some(config.stratify(input, profile.perception, wind.and_then(|w| w.form))?);
+        search.opponents = Some(config.stratify(
+            input,
+            profile.perception,
+            wind.and_then(|w| w.form),
+            profile.version,
+        )?);
     } else if profile.version == 5 {
         search.opponents =
             config.set_models(input.seat, profile.perception, sampler.signals(), reference);

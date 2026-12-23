@@ -186,7 +186,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       )}
       {bots.some((s) => policies[s] === 'monte_carlo') && (
         <div className="l4-budget">
-          <h3>模拟打法与组数 <small>「比赛名次」为默认打法。分家模拟 v5 依据本副弃牌，v6 还参考副露和本风历史。v7 在 v6 基础上分批复核，组数为上限。v5 至 v7 均为实验选项。</small></h3>
+          <h3>模拟打法与组数 <small>「比赛名次」为默认打法。分家模拟 v5 依据本副弃牌，v6 还参考副露和本风历史。v7 分批复核，v8 沿用分批复核并按全求人新规则重训对手模型。两者组数均为上限。v5 至 v8 为实验选项。</small></h3>
           <div className="bot-seats">
             {bots.filter((s) => policies[s] === 'monte_carlo').map((s) => {
               const { version, budget } = simulations[s]
@@ -198,7 +198,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                     value={version}
                     onChange={(e) => setSimulations({ ...simulations, [s]: { version: Number(e.target.value), budget } })}
                   >
-                    {([7, 6, 5, 4, 3, 2, 1] as const).map((n) => <option key={n} value={n}>{n === 4 ? '比赛名次' : rolloutNames[n]}</option>)}
+                    {([8, 7, 6, 5, 4, 3, 2, 1] as const).map((n) => <option key={n} value={n}>{n === 4 ? '比赛名次' : rolloutNames[n]}</option>)}
                   </select>
                   <select
                     aria-label={wind(s) + '家模拟组数'}
@@ -207,7 +207,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                   >
                     {[...new Set([4, 8, 16, 32, budget.samples])].sort((a, b) => a - b)
                       .filter((n) => n * budget.max_steps * budget.candidates <= 32768)
-                      .map((n) => <option key={n} value={n}>{version === 7 && '最多 '}{n} 组</option>)}
+                      .map((n) => <option key={n} value={n}>{version >= 7 && '最多 '}{n} 组</option>)}
                   </select>
                 </div>
               )

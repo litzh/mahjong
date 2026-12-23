@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Result,
     ai::Observation,
-    competition::Form,
+    competition::{Form, Reading},
     model::{Kind, Meld, Position, SEATS, Seats},
     tiles::{self, Tile},
 };
@@ -79,19 +79,39 @@ impl Features {
     }
 }
 
-// 以 L3 为参照的 L1、L2 对数几率。由 calibrate_strength 拟合，实战无需训练集。
-const COEFFICIENTS: [[i16; N]; 2] = [
-    [
-        -22, 9, 30, 34, -5, -2, 20, 16, 1, -5, 7, 6, -5, 2, 6, -18, 2, -14, -7, -4,
+// 以 L3 为参照的 L1、L2 对数几率，以及每个等级对应的三种续局打法（每行 20 份）。
+// 参数在离线校准后冻结。版本由策略选择，切换计番选项不会暗中更换模型。
+pub(super) struct Calibration {
+    coefficients: [[i16; N]; 2],
+    pub(super) policy_mix: [[usize; 3]; 3],
+}
+
+pub(super) const V6: Calibration = Calibration {
+    coefficients: [
+        [
+            -22, 9, 30, 34, -5, -2, 20, 16, 1, -5, 7, 6, -5, 2, 6, -18, 2, -14, -7, -4,
+        ],
+        [
+            -7, 10, 4, 17, 0, -2, 0, 6, 5, -3, -2, 2, -7, -6, 0, 1, 1, 1, 1, -1,
+        ],
     ],
-    [
-        -7, 10, 4, 17, 0, -2, 0, 6, 5, -3, -2, 2, -7, -6, 0, 1, 1, 1, 1, -1,
+    policy_mix: [[20, 0, 0], [4, 15, 1], [2, 6, 12]],
+};
+
+// 按第 5 版牌谱的默认规则重训。只有 L1 对相邻牌的系数及 L2 的打法配比变动。
+pub(super) const V8: Calibration = Calibration {
+    coefficients: [
+        [
+            -22, 9, 30, 34, -5, -2, 20, 16, 1, -5, 7, 6, -5, 1, 6, -18, 2, -14, -7, -4,
+        ],
+        V6.coefficients[1],
     ],
-];
+    policy_mix: [[20, 0, 0], [4, 14, 2], [2, 6, 12]],
+};
 
 impl Features {
-    fn reading(self) -> [i8; 2] {
-        COEFFICIENTS.map(|row| {
+    fn reading(self, model: &Calibration) -> [i8; 2] {
+        model.coefficients.map(|row| {
             row.iter()
                 .zip(self.0)
                 .map(|(w, n)| w * n)
@@ -102,8 +122,12 @@ impl Features {
 }
 
 // 上层仅在本副结束时传入无玩家视角的公开牌面。没有任何手牌或机会窗口标签。
-pub(crate) fn completed(p: &Position) -> [[i8; 2]; 4] {
-    SEATS.map(|s| Features::observe(&p.rivers[&s], p.groups(s)).reading())
+pub(crate) fn completed(p: &Position) -> (Reading, Reading) {
+    let features = SEATS.map(|s| Features::observe(&p.rivers[&s], p.groups(s)));
+    (
+        features.map(|f| f.reading(&V6)),
+        features.map(|f| f.reading(&V8)),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -131,60 +155,60 @@ fn likelihood(logits: [i16; 3]) -> [usize; 3] {
     })
 }
 
-pub(super) fn estimate(
-    river: &[Tile],
-    groups: &[Meld],
-    past: [i8; 2],
-    hands: u32,
-    samples: usize,
-) -> Mix {
-    let features = Features::observe(river, groups);
-    let x = features.0;
-    let [a, b] = features.reading();
-    let weights = likelihood([
-        i16::from(a) + i16::from(past[0]),
-        i16::from(b) + i16::from(past[1]),
-        0,
-    ]);
-    let evidence = Evidence {
-        chi: x[15] as usize,
-        peng: x[17] as usize,
-        kong: x[18] as usize,
-        links: (x[12] + x[13] + x[14]) as usize,
-        previous_hands: hands,
-        likelihood: weights,
-    };
-    let [basic, shape, adaptive] = allocate(weights, samples);
-    Mix {
-        opening_discards: river.len().min(7),
-        basic,
-        shape,
-        adaptive,
-        evidence: Some(evidence),
+impl Calibration {
+    pub(super) fn estimate(
+        &self,
+        river: &[Tile],
+        groups: &[Meld],
+        past: [i8; 2],
+        hands: u32,
+        samples: usize,
+    ) -> Mix {
+        let features = Features::observe(river, groups);
+        let x = features.0;
+        let [a, b] = features.reading(self);
+        let weights = likelihood([
+            i16::from(a) + i16::from(past[0]),
+            i16::from(b) + i16::from(past[1]),
+            0,
+        ]);
+        let evidence = Evidence {
+            chi: x[15] as usize,
+            peng: x[17] as usize,
+            kong: x[18] as usize,
+            links: (x[12] + x[13] + x[14]) as usize,
+            previous_hands: hands,
+            likelihood: weights,
+        };
+        let [basic, shape, adaptive] = self.allocate(weights, samples);
+        Mix {
+            opening_discards: river.len().min(7),
+            basic,
+            shape,
+            adaptive,
+            evidence: Some(evidence),
+        }
     }
-}
 
-// 从独立行为校准集学习每个水平对应的打法分布。每行共 20 份。
-pub(super) const POLICY_MIX: [[usize; 3]; 3] = [[20, 0, 0], [4, 15, 1], [2, 6, 12]];
-
-fn allocate(weights: [usize; 3], samples: usize) -> [usize; 3] {
-    // 按三档估计加权，再用最大余数法分配有限组数。余数相同先取较强档。
-    let raw = [0, 1, 2].map(|k| {
-        weights
-            .iter()
-            .zip(POLICY_MIX)
-            .map(|(w, row)| w * row[k])
-            .sum::<usize>()
-            * samples
-    });
-    let sum = 20 * weights.iter().sum::<usize>();
-    let mut quota = raw.map(|x| x / sum);
-    let mut order = [2, 1, 0];
-    order.sort_by_key(|&i| std::cmp::Reverse(raw[i] % sum));
-    for &i in order.iter().take(samples - quota.iter().sum::<usize>()) {
-        quota[i] += 1;
+    fn allocate(&self, weights: [usize; 3], samples: usize) -> [usize; 3] {
+        // 按三档估计加权，再用最大余数法分配有限组数。余数相同先取较强档。
+        let raw = [0, 1, 2].map(|k| {
+            weights
+                .iter()
+                .zip(self.policy_mix)
+                .map(|(w, row)| w * row[k])
+                .sum::<usize>()
+                * samples
+        });
+        let sum = 20 * weights.iter().sum::<usize>();
+        let mut quota = raw.map(|x| x / sum);
+        let mut order = [2, 1, 0];
+        order.sort_by_key(|&i| std::cmp::Reverse(raw[i] % sum));
+        for &i in order.iter().take(samples - quota.iter().sum::<usize>()) {
+            quota[i] += 1;
+        }
+        quota
     }
-    quota
 }
 
 impl Config {
@@ -193,6 +217,7 @@ impl Config {
         input: &Observation<'_>,
         perception: Perception,
         form: Option<Form>,
+        version: u32,
     ) -> Result<Seats<Mix>> {
         const STREAM: u64 = 0x5354_5241_5400_0000;
         let exact = perception.remembers_opening();
@@ -200,6 +225,11 @@ impl Config {
             form.unwrap_or_default()
         } else {
             Form::default()
+        };
+        let (model, prior) = if version >= 8 {
+            (&V8, history.logits_v8.unwrap_or(history.logits))
+        } else {
+            (&V6, history.logits)
         };
         self.lineups = vec![self.opponents; self.samples];
         let mut mixes = Seats::new();
@@ -211,10 +241,10 @@ impl Config {
             } else {
                 &input.position.rivers[&s]
             };
-            let mix = estimate(
+            let mix = model.estimate(
                 river,
                 input.position.groups(s),
-                history.logits[s.index()],
+                prior[s.index()],
                 history.hands,
                 self.samples,
             );

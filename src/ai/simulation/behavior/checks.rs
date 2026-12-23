@@ -261,16 +261,21 @@ fn compare_opponent_predictions() {
 }
 
 #[test]
-#[ignore = "离线对比 v4、v5、v6 与累积公开行为后的预测误差"]
+#[ignore = "在独立牌墙上对比 v4 至 v8 的单副和跨副预测误差"]
 fn validate_strength_predictions() {
-    predictions(29001, 192, 16, "7291", crate::Rules::default());
+    predictions(37001, 384, 16, "7482", crate::Rules::default());
 }
 
 #[test]
 #[ignore = "只在独立校准集拟合模拟打法，按 5% 间隔检索三种打法的混合权重"]
 fn calibrate_rollout_actions() {
-    let fit = predictions(26001, 192, 16, "7262", crate::Rules::V4);
-    assert_eq!(fit, crate::ai::simulation::strength::POLICY_MIX);
+    use crate::ai::simulation::strength::{V6, V8};
+    for (rules, model) in [(crate::Rules::V4, V6), (crate::Rules::default(), V8)] {
+        let residuals = predictions(26001, 192, 16, "7262", rules);
+        let fit = residuals.each_ref().map(|rows| fit_policy(rows));
+        println!("training: policy_mix={fit:?}");
+        assert_eq!(fit, model.policy_mix);
+    }
 }
 
 fn predictions(
@@ -279,7 +284,7 @@ fn predictions(
     block: usize,
     seed: &str,
     rules: crate::Rules,
-) -> [[usize; 3]; 3] {
+) -> [Vec<[f64; 3]>; 3] {
     use crate::{
         ai::{
             sampling::read_weight,
@@ -288,12 +293,12 @@ fn predictions(
         competition::Form,
     };
     let levels = [Strategy::Basic, Strategy::Heuristic, Strategy::Intermediate];
-    let mut fit: [Vec<[f64; 3]>; 3] = Default::default();
+    let mut residuals: [Vec<[f64; 3]>; 3] = Default::default();
     let mut decisions = [0; 3];
-    // 旧版保留前三列，新增两列分别统计 v6 单副、跨副。
-    let mut brier = [[0.; 5]; 3];
-    let mut adaptive_share = [[0.; 3]; 3];
-    let mut level_errors = [[0.; 3]; 3];
+    // 动作误差依次为 v4、v5、已知等级、v6/v7 本副与跨副、v8 本副与跨副。
+    let mut brier = [[0.; 7]; 3];
+    let mut adaptive_share = [[0.; 5]; 3];
+    let mut level_errors = [[0.; 5]; 3];
     let mut form = Form::default();
     for i in 0..count {
         if i % block == 0 {
@@ -337,10 +342,17 @@ fn predictions(
                 let river = &o.position.rivers[&seat];
                 let m = Mix::estimate(river.len().min(3), read_weight(river, true));
                 let groups = o.position.groups(seat);
-                let now = strength::estimate(river, groups, [0; 2], 0, 8);
+                let now = strength::V6.estimate(river, groups, [0; 2], 0, 8);
                 let rolling =
-                    strength::estimate(river, groups, form.logits[seat.index()], form.hands, 8);
-                for (i, mix) in [m, now, rolling].iter().enumerate() {
+                    strength::V6.estimate(river, groups, form.logits[seat.index()], form.hands, 8);
+                let updated = strength::V8.estimate(river, groups, [0; 2], 0, 8);
+                let history = form.logits_v8.unwrap_or(form.logits);
+                let updated_rolling =
+                    strength::V8.estimate(river, groups, history[seat.index()], form.hands, 8);
+                for (i, mix) in [m, now, rolling, updated, updated_rolling]
+                    .iter()
+                    .enumerate()
+                {
                     let w = mix
                         .evidence
                         .map_or([mix.basic, mix.shape, mix.adaptive], |e| e.likelihood);
@@ -355,16 +367,20 @@ fn predictions(
                 decisions[tier] += 1;
                 for (j, c) in basic.candidates.iter().enumerate() {
                     let p = [c.probability, shape[j], adaptive[j]];
-                    fit[tier].push(p.map(|prob| prob - f64::from(c.action == action)));
+                    residuals[tier].push(p.map(|prob| prob - f64::from(c.action == action)));
                     let mix = |m: Mix| {
                         (m.basic as f64 * p[0] + m.shape as f64 * p[1] + m.adaptive as f64 * p[2])
                             / (m.basic + m.shape + m.adaptive) as f64
                     };
-                    for (error, prob) in
-                        brier[tier]
-                            .iter_mut()
-                            .zip([p[2], mix(m), p[tier], mix(now), mix(rolling)])
-                    {
+                    for (error, prob) in brier[tier].iter_mut().zip([
+                        p[2],
+                        mix(m),
+                        p[tier],
+                        mix(now),
+                        mix(rolling),
+                        mix(updated),
+                        mix(updated_rolling),
+                    ]) {
                         *error += (prob - f64::from(c.action == action)).powi(2);
                     }
                 }
@@ -388,26 +404,39 @@ fn predictions(
             brier[t].map(|s| s / n as f64)
         );
     }
-    fit.map(|rows| {
-        let mut best = (f64::INFINITY, [0; 3]);
-        for basic in 0..=20 {
-            for shape in 0..=20 - basic {
-                let w = [basic, shape, 20 - basic - shape];
-                let loss = rows
-                    .iter()
-                    .map(|r| {
-                        r.iter()
-                            .zip(w)
-                            .map(|(e, z)| e * z as f64)
-                            .sum::<f64>()
-                            .powi(2)
-                    })
-                    .sum::<f64>();
-                if loss < best.0 {
-                    best = (loss, w);
-                }
+    let n = decisions.iter().sum::<usize>();
+    println!(
+        "total n={n} level Brier={:?}, action Brier={:?}",
+        mean_errors(level_errors, n),
+        mean_errors(brier, n)
+    );
+    residuals
+}
+
+fn mean_errors<const N: usize>(errors: [[f64; N]; 3], n: usize) -> [f64; N] {
+    std::array::from_fn(|i| errors.iter().map(|row| row[i]).sum::<f64>() / n as f64)
+}
+
+// 每一档动作的残差来自同一决策。仅校准集调用，验证集不搜索配比。
+fn fit_policy(rows: &[[f64; 3]]) -> [usize; 3] {
+    let mut best = (f64::INFINITY, [0; 3]);
+    for basic in 0..=20 {
+        for shape in 0..=20 - basic {
+            let w = [basic, shape, 20 - basic - shape];
+            let loss = rows
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .zip(w)
+                        .map(|(e, z)| e * z as f64)
+                        .sum::<f64>()
+                        .powi(2)
+                })
+                .sum::<f64>();
+            if loss < best.0 {
+                best = (loss, w);
             }
         }
-        best.1
-    })
+    }
+    best.1
 }

@@ -232,7 +232,7 @@ impl Table {
         );
         let deal = next.deal().next(next.config.rules, &hand)?;
         if next.config.match_mode == MatchMode::OneWind {
-            hand.reading = Some(ai::simulation::strength::completed(
+            hand.set_readings(ai::simulation::strength::completed(
                 &self.game.position(None),
             ));
             let mut progress = next.progress()?;

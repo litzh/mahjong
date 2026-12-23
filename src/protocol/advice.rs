@@ -24,7 +24,7 @@ pub(super) fn request(game: Option<&Game>, method: &str, args: &Value) -> Result
         .map(|value| {
             fields(value, &["rotations", "scores", "form"])?;
             if let Some(form) = value.get("form") {
-                fields(form, &["hands", "logits"])?;
+                fields(form, &["hands", "logits", "logits_v8"])?;
             }
             if let Some(scores) = value["scores"].as_object() {
                 for score in scores.values() {

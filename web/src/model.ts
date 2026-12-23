@@ -13,7 +13,7 @@ export type Perception = {
   meld_source_memory: number | null
   wall: { mode: 'exact' | 'stage' | 'unknown' } | { mode: 'bucket'; size: number }
 }
-export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断', 4: '持牌推断与比赛名次', 5: '持牌推断与分家模拟 v5', 6: '分家模拟 v6', 7: '稳定模拟 v7' } as const
+export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断', 4: '持牌推断与比赛名次', 5: '持牌推断与分家模拟 v5', 6: '分家模拟 v6', 7: '稳定模拟 v7', 8: '新规重训 v8' } as const
 export type Budget = { samples: number; candidates: number; max_steps: number }
 export type Players = BySeat<{ type: 'human' } | {
   type: 'ai'
@@ -163,7 +163,7 @@ export function seatStrategy(t: Table, s: Seat) {
   const p = t.session.players[s]
   if (p.type === 'human') return '我'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
-  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.version === 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + rolloutNames[p.version] : '')
+  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + rolloutNames[p.version] : '')
 }
 export type Judgment = {
   can_hu: boolean | null

@@ -10,23 +10,35 @@ use std::cmp::Reverse;
 
 pub(crate) const WIND: usize = SEATS.len() * 4;
 
+pub(crate) type Reading = [[i8; 2]; 4];
+
 /// 按 A、B、C、D 记录此前已结束各副的公开行为倾向。与座位绑定，不随庄位轮转。
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Form {
     pub hands: u32,
-    pub logits: [[i8; 2]; 4],
+    pub logits: Reading,
+    // 旧历史只保存了一组权重。相同的两组也只写一份。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logits_v8: Option<Reading>,
 }
 
 impl Form {
-    pub(crate) fn observe(&mut self, reading: [[i8; 2]; 4]) {
-        // 越早的记录越轻，避免长期锁定。当前副始终单独计算一次。
-        for (past, row) in self.logits.iter_mut().zip(reading) {
+    pub(crate) fn observe(&mut self, (original, updated): (Reading, Reading)) {
+        // 两版分别衰减。先截断再补系数差会丢失临界值的信息。
+        let mut next = self.logits_v8.unwrap_or(self.logits);
+        Self::update(&mut next, updated);
+        Self::update(&mut self.logits, original);
+        self.logits_v8 = (next != self.logits).then_some(next);
+        self.hands += 1;
+    }
+
+    fn update(logits: &mut Reading, reading: Reading) {
+        for (past, row) in logits.iter_mut().zip(reading) {
             for (total, x) in past.iter_mut().zip(row) {
                 *total = ((3 * (i16::from(*total) + i16::from(x))) / 4).clamp(-96, 96) as i8;
             }
         }
-        self.hands += 1;
     }
 }
 
@@ -55,7 +67,11 @@ impl TryFrom<Scoreboard> for WindContext {
         }
         if data.form.is_some_and(|f| {
             !(1..=1_000_000).contains(&f.hands)
-                || f.logits.iter().flatten().any(|v| v.unsigned_abs() > 96)
+                || f.logits
+                    .iter()
+                    .chain(f.logits_v8.iter().flatten())
+                    .flatten()
+                    .any(|v| v.unsigned_abs() > 96)
         }) {
             return Err("跨副行为记录的副数或权重越界");
         }
@@ -124,7 +140,9 @@ pub(crate) struct Hand {
     pub jin_ding: bool,
     pub delta: Seats<Points>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading: Option<[[i8; 2]; 4]>,
+    pub reading: Option<Reading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_v8: Option<Reading>,
 }
 impl Hand {
     pub fn new(dealer: Seat, outcome: &Outcome) -> Self {
@@ -134,7 +152,12 @@ impl Hand {
             jin_ding: outcome.target.jin_ding,
             delta: outcome.delta.clone(),
             reading: None,
+            reading_v8: None,
         }
+    }
+    pub fn set_readings(&mut self, (original, updated): (Reading, Reading)) {
+        self.reading = Some(original);
+        self.reading_v8 = (updated != original).then_some(updated);
     }
     fn gold(&self) -> Option<Seat> {
         self.winner.filter(|_| self.jin_ding)
@@ -206,10 +229,17 @@ impl Progress {
             return Err(invalid("一风比赛的庄位或结算记录不正确"));
         }
         if let Some(r) = h.reading {
-            if r.iter().flatten().any(|x| x.unsigned_abs() > 64) {
+            let updated = h.reading_v8.unwrap_or(r);
+            if r.iter()
+                .chain(&updated)
+                .flatten()
+                .any(|x| x.unsigned_abs() > 64)
+            {
                 return Err(invalid("跨副行为记录超出范围"));
             }
-            self.form.observe(r);
+            self.form.observe((r, updated));
+        } else if h.reading_v8.is_some() {
+            return Err(invalid("缺少原始跨副行为记录"));
         }
         for s in SEATS {
             self.balance[s.index()] += h.delta[&s].0;
@@ -243,6 +273,7 @@ mod tests {
             dealer: B,
             winner: None,
             reading: None,
+            reading_v8: None,
             jin_ding: false,
             delta: per_seat(|_| Points(0)),
         };

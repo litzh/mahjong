@@ -253,7 +253,7 @@ pub(super) fn play(
     )?;
     let mut hand = Hand::new(deal.dealer, &result);
     if opening.is_some() {
-        hand.reading = Some(ai::simulation::strength::completed(&game.position(None)));
+        hand.set_readings(ai::simulation::strength::completed(&game.position(None)));
     }
     let round = Round {
         deal: (!cfg.match_mode.free()).then(|| deal.clone()),

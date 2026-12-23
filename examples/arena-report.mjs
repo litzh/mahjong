@@ -12,8 +12,8 @@ const arms = ['candidate', 'baseline']
 function profile(p, known = false) {
   const count = { none: '忽略弃牌', recent: '近期弃牌', approximate: '近似计牌', exact: '准确计牌' }
   const memory = p.perception ? count[p.perception.discard_count] : '完整感知'
-  const budget = p.budget ? ` · ${p.budget.candidates} 候选 × ${p.version === 7 ? '最多 ' : ''}${p.budget.samples} 组 × ${p.budget.max_steps} 步` : ''
-  const names = ['','基础随机','牌形攻防','持牌推断','统一攻防与比赛名次',known ? '已知等级（离线）' : '分家估计','分家模拟与行为校准','分批复核与强手风险检查']
+  const budget = p.budget ? ` · ${p.budget.candidates} 候选 × ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组 × ${p.budget.max_steps} 步` : ''
+  const names = ['','基础随机','牌形攻防','持牌推断','统一攻防与比赛名次',known ? '已知等级（离线）' : '分家估计','分家模拟与行为校准','分批复核与强手风险检查','全求人新规重训与分批复核']
   const model = p.level === 4 ? ` v${p.version} ${names[p.version] ?? ''}` : ''
   return `L${p.level}${model} · ${memory}${budget}`
 }
@@ -64,6 +64,26 @@ function table(headers, rows) {
   const cells = (tag, data) => data.map(v => `<${tag}>${escape(v)}</${tag}>`).join('')
   return `<div class="scroll"><table><thead><tr>${cells('th', headers)}</tr></thead>
     <tbody>${rows.map(r => `<tr>${cells('td', r)}</tr>`).join('')}</tbody></table></div>`
+}
+
+// 只比较使用相同模拟预算和感知的 L4。按副和按风分别定标，中心竖线为零。
+function retrainingChart(rows, unit) {
+  const extent = Math.max(1, ...rows.flatMap(({ s }) => s.paired.ci95.map(Math.abs)))
+  const x = value => 88 + 82 * value / extent
+  const body = rows.map(({ c, s }) => {
+    const { mean_delta: delta, ci95: [lo, hi] } = s.paired
+    const color = lo > 0 ? '#00654b' : hi < 0 ? '#a03a1f' : '#526e83'
+    const line = '<svg aria-hidden="true" width="176" height="24" style="vertical-align:middle">' +
+      '<path d="M88 0V24" stroke="#809995" stroke-dasharray="3 2"/>' +
+      `<path d="M${x(lo)} 12H${x(hi)}" stroke="${color}" stroke-width="3"/>` +
+      `<circle cx="${x(delta)}" cy="12" r="5" fill="${color}"/></svg>`
+    const net = a => fmt(a.wind?.mean_net ?? a.mean_net)
+    const label = c.opponents.map(p => 'L' + p.level).join(' / ')
+    return `<tr><td>${escape(label)}</td><td>${escape(c.wall_seeds[0])}</td><td>${s.pairs}</td>` +
+      `<td>${net(s.candidate)}</td><td>v${c.baseline.version} · ${net(s.baseline)}</td>` +
+      `<td><b>${signed(delta)}</b></td><td>${line}</td><td>[${signed(lo)}, ${signed(hi)}]</td></tr>`
+  })
+  return `<h3>每${unit}净分</h3><div class="scroll"><table><thead><tr><th>对手</th><th>首种子</th><th>配对</th><th>v8</th><th>对照</th><th>分差</th><th><span style="display:inline-block;width:176px;text-align:center;font-size:inherit">← 下降　0　提升 →</span></th><th>95% 区间</th></tr></thead><tbody>${body.join('')}</tbody></table></div>`
 }
 
 function placementBreakdown(r) {
@@ -170,10 +190,11 @@ pre{overflow:auto;max-height:480px;background:#f6f8f6;padding:16px}code{overflow
 const sections = []
 const comparisons = []
 const reviews = []
+const retrained = []
 const modelGroups = new Map()
 const calibrated = new Map()
 const short = (p, known = false) => p.level === 4
-  ? `L4 v${p.version}${known ? ' 已知等级' : p.version === 7 ? ' 稳定模拟' : p.version === 6 ? ' 行为校准' : p.version === 5 ? ' 分家估计' : p.version === 4 ? ' 统一攻防' : ''} · ${p.version === 7 ? '最多 ' : ''}${p.budget.samples} 组`
+  ? `L4 v${p.version}${known ? ' 已知等级' : p.version === 8 ? ' 新规重训' : p.version === 7 ? ' 稳定模拟' : p.version === 6 ? ' 行为校准' : p.version === 5 ? ' 分家估计' : p.version === 4 ? ' 统一攻防' : ''} · ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组`
   : 'L' + p.level
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue
@@ -181,6 +202,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   sections.push(section(response))
   if (response.result?.status !== 'ok') continue
   const { config: c, summary: s, timing } = response.result
+  if (c.candidate.version === 8 && [4, 7].includes(c.baseline.version) && s.paired.ci95 &&
+      JSON.stringify({ ...c.candidate, version: c.baseline.version }) === JSON.stringify(c.baseline)) {
+    retrained.push({ c, s })
+  }
   // 只将配置和版本匹配、共用同一 v4 基线的两行并排展示。
   if (c.candidate.version === 5 && c.baseline.version === 4 && c.match_mode !== 'one_wind') {
     const { known_levels, timing: ignoredTiming, workers, records, ...setup } = c
@@ -212,8 +237,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     turn ? fmt(turn.median_us / 1000) + ' / ' + fmt(turn.p95_us / 1000) : '—',
   ])
 }
+if (retrained.length) {
+  console.log('<article><h2>新规重训后的实战净分</h2><p>v8 沿用 v7 的模拟预算与分批复核方法，重训了对手识别和打法分配。与 v7 的分差衡量重训效果。与默认 v4 的分差还包含模拟及决策方法的变化。</p>')
+  for (const wind of [false, true]) {
+    const rows = retrained.filter(({ c }) => (c.match_mode === 'one_wind') === wind)
+      .sort((a, b) => b.c.baseline.version - a.c.baseline.version)
+    if (rows.length) console.log(retrainingChart(rows, wind ? '风' : '副'))
+  }
+  console.log('<p>圆点表示配对平均分差。横线为按牌墙整组重采样的 95% 区间，覆盖零时仍无法确定收益方向。各行单独计算，重复使用的牌墙不计作新增样本。</p></article>')
+}
 if (reviews.length) {
-  console.log('<article><h2>v7 分批复核与模拟开销</h2><p>先用半数样本检查 L3 首选，只有需要比较其他动作、样本过少或涉及连庄才用满预算。组数只统计目标位成功完成的搜索，续副另计。</p>')
+  console.log('<article><h2>分批复核与模拟开销</h2><p>先用半数样本检查 L3 首选，只有需要比较其他动作、样本过少或涉及连庄才用满预算。组数只统计目标位成功完成的搜索，续副另计。</p>')
   console.log(table(['实验', '目标位', '搜索', '提前结束', '实用组数 / 上限', '节省', '未通过 / 改选提议', '防守否决 / 风险上升', '最终偏离 L3'], reviews))
   console.log('<p>净分和名次分别计提议。未通过复核的动作无法据此判定为错误。同一配置更换基线会重复使用相同的候选决策，不能累计。</p></article>')
 }
