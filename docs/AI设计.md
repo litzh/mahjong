@@ -1,10 +1,10 @@
 # 武汉麻将口口番 · AI 设计
 
-**设计稿 v0.25 · L5 主动止损研究**　基于规则集 `wuhan-2025-v0.4` 和第 6 版牌谱。Rust、JSON Lines、Web 共用 L0 至 L5，可独立配置 [M0 至 M4 感知与记忆](#perception)。已支持[决策和评价](JSON-Lines-协议.md#ai)、按座位选策略、[向听数与进张](JSON-Lines-协议.md#shanten)和 [L2](#l2)、[L3](#l3)、[L4](#l4)、[L5](#routes) 算牌建议。研究模式可运行[牌理研究与 L5 内战](#research)、[四家 AI 配对评测](../README.md#arena)和[未知牌采样、模拟与候选排序](JSON-Lines-协议.md#simulation)。已完成 [L3](#l3-results)、[L4 续局模型](#model-results)和[持牌推断](#inference-results)的保留集对照。
+**设计稿 v0.26 · L5 门子质量与二阶进张**　基于规则集 `wuhan-2025-v0.4` 和第 6 版牌谱。Rust、JSON Lines、Web 共用 L0 至 L5，可独立配置 [M0 至 M4 感知与记忆](#perception)。已支持[决策和评价](JSON-Lines-协议.md#ai)、按座位选策略、[向听数与进张](JSON-Lines-协议.md#shanten)和 [L2](#l2)、[L3](#l3)、[L4](#l4)、[L5](#efficiency) 算牌建议。研究模式可运行[牌理研究与 L5 内战](#research)、[四家 AI 配对评测](../README.md#arena)和[未知牌采样、模拟与候选排序](JSON-Lines-协议.md#simulation)。已完成 [L3](#l3-results)、[L4 续局模型](#model-results)和[持牌推断](#inference-results)的保留集对照。
 
 第 6 版牌谱增加[履行下雨义务时的全求人承包豁免](#rain)。点炮和本人实际赔付分开评估。第 5 版牌谱启用[全求人和抢杠新规则](规则配置.md)。L3 检查四组明开、点炮实际牌面及本人出牌前的全将豁免。加杠同时有两项承包风险时只扣一次。L4 续局的攻防模型也会考虑打出二五八的承包风险，终局按同一套规则结算。L4 第 6、7 版保留原有校准结果，第 8 版按新规则[重新训练并与第 7 版配对评测](#retraining)。下文早期评测保留当时的规则和数据，用新规则重跑时动作和收益可能变化。
 
-[整体架构](#architecture) · [能力分级](#levels) · [决策过程](#decision) · [接口](#api) · [复现](#replay) · [评测](#evaluation) · [决策稳定性](#stability-results) · [新规重训](#retraining) · [攻防评估](#defense) · [实施顺序](#plan) · [向听数算法](#shanten) · [留将与开口](#priorities) · [投皮与扣皮](#investment) · [测试用例](../cases/向听数用例.md)
+[整体架构](#architecture) · [能力分级](#levels) · [决策过程](#decision) · [接口](#api) · [复现](#replay) · [评测](#evaluation) · [决策稳定性](#stability-results) · [新规重训](#retraining) · [攻防评估](#defense) · [门子牌效](#efficiency) · [实施顺序](#plan) · [向听数算法](#shanten) · [留将与开口](#priorities) · [投皮与扣皮](#investment) · [测试用例](../cases/向听数用例.md)
 
 ## 设计目标
 
@@ -56,7 +56,7 @@
 | L2 | 初级 | `heuristic` | 比较向听、进张、开口和杠牌，评估吃碰后的合法行牌选择 | 已实现，见[首轮结果](#arena-results) |
 | L3 | 中级 | `heuristic` | 分来源听张、逐家番数缺口、大小和选择、基础防守及承包风险 | 已实现，见[保留集对照](#l3-results) |
 | L4 | 高级 | `monte_carlo` | 筛选候选，采样未知牌，对优先候选做配对模拟 | 已实现，见[预算](#l4-results)与[模型对照](#model-results) |
-| L5 | 对手建模 | `personalized` | 分座位估计公开行牌习惯，调整模拟动作概率 | [个人打法 v1](#personal)、[风格估计 v2](#styles)、[武汉策略 v3](#wuhan)、[大和路线 v4](#routes) |
+| L5 | 对手建模 | `personalized` | 分座位估计公开行牌习惯，调整模拟动作概率 | [个人打法 v1](#personal)、[风格估计 v2](#styles)、[武汉策略 v3](#wuhan)、[大和路线 v4](#routes)、[牌效分析 v5](#efficiency) |
 
 ### 2.1 同一算法怎样形成强弱差异
 
@@ -82,7 +82,7 @@ Web 的 `new` 请求可在 `config` 同级传入下列 `players`。四个座位�
 }
 ```
 
-开局时根据等级生成完整的 `level,strategy,style,version` 并冻结，L4、L5 另保存展开的 `budget`。若显式传 `strategy`，须与等级匹配。L0 至 L3 的策略版本为 1。L5 默认为 v1，显式选择 `version:2` 启用[风格估计](#styles)，`version:3` 启用[武汉策略](#wuhan)，`version:4` 启用[大和路线](#routes)。L4 默认版本 4，显式选择 `version:5` 启用[分家模拟](#opponent-results)，用 `version:6` 启用[行为校准与跨副估计](#strength-results)，用 `version:7` 启用[分批复核](#stability-results)，用 `version:8` 启用[新规重训](#retraining)，用 `version:9` 启用[攻防评估](#defense)。指定 `version:1`、`version:2` 或 `version:3` 可复现旧版 L4。未实现的等级、风格、未知参数和不支持的组合直接报错。研究模式的 `overrides` 留待后续实现。
+开局时根据等级生成完整的 `level,strategy,style,version` 并冻结，L4、L5 另保存展开的 `budget`。若显式传 `strategy`，须与等级匹配。L0 至 L3 的策略版本为 1。L5 默认为 v1，显式选择 `version:2` 启用[风格估计](#styles)，`version:3` 启用[武汉策略](#wuhan)，`version:4` 启用[大和路线](#routes)，`version:5` 启用[牌效分析](#efficiency)。L4 默认版本 4，显式选择 `version:5` 启用[分家模拟](#opponent-results)，用 `version:6` 启用[行为校准与跨副估计](#strength-results)，用 `version:7` 启用[分批复核](#stability-results)，用 `version:8` 启用[新规重训](#retraining)，用 `version:9` 启用[攻防评估](#defense)。指定 `version:1`、`version:2` 或 `version:3` 可复现旧版 L4。未实现的等级、风格、未知参数和不支持的组合直接报错。研究模式的 `overrides` 留待后续实现。
 
 <a id="perception"></a>
 ### 2.3 感知与记忆
@@ -1052,7 +1052,7 @@ node examples/arena-report.mjs < .mahjong/arena/personal.jsonl > .mahjong/arena/
 <a id="styles"></a>
 ### 6.18 L5 v2 打法风格与自我对战校准
 
-**怎样启用**　在「新对局」按座位选打法风格。L5 的对手模型另选「风格估计 v2」。算牌辅助的「L5 建模」也能在 v1 至 v4 间切换。协议示例 `{"level":5,"version":2,"style":"defensive"}` 让本人采取防守风格，并按公开证据估计三家对手。省略风格仍为均衡，省略 L5 版本仍用 v1。
+**怎样启用**　在「新对局」按座位选打法风格。L5 的对手模型另选「风格估计 v2」。算牌辅助的「L5 建模」也能在 v1 至 v5 间切换。协议示例 `{"level":5,"version":2,"style":"defensive"}` 让本人采取防守风格，并按公开证据估计三家对手。省略风格仍为均衡，省略 L5 版本仍用 v1。
 
 **本人的打法**　L3 至 L5 共用[候选评分](../src/ai/heuristic.rs)和[风险评价](../src/ai/heuristic/tactics.rs)。吃碰后的预估舍牌也使用本人的风格。L4、L5 在该评分基础上选出入围动作，再做原有配对搜索。风格不改合法动作、判和与结算，不改变有和必和和同色第四口的下雨优先规则。
 
@@ -1222,6 +1222,23 @@ node examples/arena-report.mjs < .mahjong/arena/routes.jsonl > .mahjong/arena/ro
 
 各版在后续轮次重新判断。每个候选的预测只用本人决策视角。内战记录和统计读取真实结果，与选牌分离。见[结果与边界](武汉麻将牌理.md#defense)、[可复算牌例](../examples/research-defense-branches.jsonl)及[责任与重放测试](../tests/defense_research.rs)。
 
+<a id="efficiency"></a>
+### 6.23 L5 v5 门子质量与二阶进张
+
+在「新对局」为 L5 座位选择「牌效分析 v5」，或在「算牌辅助 → L5 建模」切换同名版本。协议传 `{"level":5,"version":5}`。默认 L5 和旧档的策略版本保持不变。[实战对照](武汉麻将牌理.md#efficiency)固定四家均衡 L5，单独检验改变舍牌初筛的效果。
+
+**先比较局部拆法。** [牌效分析](../src/ai/wuhan/efficiency.rs)在 v4 初选为普通舍牌时运行。按本人的记忆扣掉已知牌，打出的牌仍然已知。取出皮子和癞子后，同门相隔不超过两点的数牌连接成块，字牌只能与同名牌成组。每块从最左一张开始递归比较孤张、刻子、顺子、对子与搭子。每种拆法都实际扣掉已用牌张，保留得分最高的组合。比如 2468 可同时保留 24、68，选择 46 则不能再把 24 和 68 一起计分。3456、3445 会比较成顺和拆搭等选择。
+
+局部评分是初筛用的经验值。成组计 24。有新进张的搭子计 4 加未见实牌数，相同进张在同一拆法只加一次。坎张仍能通过一张外侧邻牌改成两边都有进张的搭子时加 1，每块首个采用的二五八对子加 4。普通两面最多有 8 张，坎张、边张最多 4 张。牌已见尽、只能进皮子或只能靠癞子时没有对应的自然进张。局部估值不负责判断整手是否已成牌。
+
+**再算整手进张。** 与 v4 初选同为一或两向听且有未见进张的舍牌，逐张试摸能降低向听的牌，按剩余实牌数加权。用[向听求解器](../src/shanten.rs)找出所有最短路线可舍的牌，逐一试打并保留能维持向听改善的最大进张数。摸入的实牌从库存扣一次，下一手打出的牌不加回。特殊牌按单张杠不补处理，杠掉癞子同步缩小可用癞子总量。整手计算遵守二五八将、癞子上限、固定副露及大和路线。各候选共用一次决策内的花色表和整手缓存。
+
+二阶均值等于「每种首层进张的未见张数 × 该分支最佳再进张数」之和除以首层未见进张总数。它描述**已经摸到有效牌之后**的牌形，未见张数含他家暗牌。下一巡会不会吃碰、够番、放炮或先被人和牌，交给续局模拟判断。三向听及以上只比较局部结构，零向听沿用原有活听和实际判和。
+
+**限制初筛影响。** 以 v4 初选为参照，结构分差限制在 ±2，二阶均值差乘 2 后取整，缺少任一侧均值时该项为 0。两项之和限制在 0 至 12 分，后段减半。向听不同、已听、没有未见进张、漏推漏雨、喂清第三口或全求人承包风险均不加分。预计点炮概率增加超过 0.8 个百分点或损失增加超过 2 分也不加分。该阈值只用于牌效，v4 的大和路线另受原阈值保护。加分只改变模拟前的初选和入围顺序，模拟净分、攻防复核、积分评价和超过步数预算后的 L3 回退照旧。
+
+见[两次出牌的公开输入](../examples/l5-efficiency.jsonl)、[回归测试](../tests/advanced.rs)与[输出字段](JSON-Lines-协议.md#ai)。
+
 <a id="plan"></a>
 ## 7. 实施顺序与验收
 
@@ -1252,6 +1269,7 @@ node examples/arena-report.mjs < .mahjong/arena/routes.jsonl > .mahjong/arena/ro
 | 8.1 | 已实现[条件结算和边际收益枚举](武汉麻将牌理.md) | 三笔六番及金顶门槛、倍数开关、承包分摊、打平概率与实牌判和核对 |
 | 8.2 | 已实现[同级内战、机会采集与配对分支](#research) | 每墙 16 种配桌、逐副回放、独立抽样复验和离线报告 |
 | 8.3 | 已实现[主动放小炮、避炮和引导吃碰](#stop-loss) | 责任转移与目标误判可复算，五项同墙对照及独立牌墙复验 |
+| 8.4 | 已实现[门子质量、复合拆法与二阶进张](#efficiency) | [实战局面回归](../examples/l5-efficiency.jsonl)、有限记忆、进张耗尽和[四家内战](武汉麻将牌理.md#efficiency) |
 | 后续 | 先按独立局面验证打法 | 重点对照首口、杠癞、投皮和过和的成本，再在新牌墙整副复验。稳定后再研究不同水平对手 |
 
 <a id="shanten"></a>

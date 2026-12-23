@@ -134,10 +134,11 @@ function league(id, r) {
   const cfg = r.config
   return title(id, cfg.defense ? strategy(cfg) : profile(cfg.baseline) + ' → ' + profile(cfg.candidate)) +
     `<p>${r.walls.length} 个种子 · ${r.games} 副 · 已核对 ${r.verified_replays} 副回放 · 回退 ${r.quality.fallbacks} 次 · 每次搜索最多 ${cfg.baseline.budget.samples} 组</p>` +
-    table(['另三家采用 B', '配对', '净分有变化', 'A 均分', 'B 均分', 'B − A', '95% 区间', '点炮 A → B', '大和 A → B'],
+    table(['另三家采用 B', '配对', '净分有变化', 'A 均分', 'B 均分', 'B − A', '95% 区间', '和牌 A → B', '点炮 A → B', '金顶 A → B', '大和 A → B'],
       r.summary.effects.map(({ baseline: a, candidate: b, changed_net: n, paired: p, other_candidates: k }) =>
         [k + ' 家', p.pairs, n, fmt(a.mean_net), fmt(b.mean_net), signed(p.mean_delta), ci(p),
-          a.defense.dian_pao.count + ' → ' + b.defense.dian_pao.count, a.attack.da_hu.count + ' → ' + b.attack.da_hu.count])) +
+          a.attack.hu.count + ' → ' + b.attack.hu.count, a.defense.dian_pao.count + ' → ' + b.defense.dian_pao.count,
+          a.attack.jin_ding.count + ' → ' + b.attack.jin_ding.count, a.attack.da_hu.count + ' → ' + b.attack.da_hu.count])) +
     actions(r) + '<details><summary>五种配桌的表现</summary>' +
     table(['策略构成', '副数', 'A 和牌', 'B 和牌', 'A 实付 / 副', 'B 实付 / 副'],
       r.summary.compositions.map(({ baseline: a, candidate: b, candidates: n, games }) =>
@@ -147,6 +148,31 @@ function league(id, r) {
       r.examples.filter(e => e.tag === tag).map(e => download(e.request,
         e.lineup + ' · ' + e.seat + ' 家第 ' + e.rev + ' 步 · ' + move(e.selected)) + (e.diagnose ? download(e.diagnose,'复算防守') : '')).join('') + '</div>').join('') + '</details>' +
     '<p>' + download({ v: 1, method: 'research.self_play', id, params: cfg }, '下载整组内战请求') + '</p>'
+}
+
+function efficiency(id, r) {
+  const q = requests.get(id)
+  const pos = q?.params.position
+  const moves = r.candidates.filter(c => c.wuhan?.efficiency)
+  const chosen = r.candidates.find(c => c.probability === 1)
+  const kinds = { open: '两面', gap: '坎张', edge: '边张', pair: '对子', jiang: '将对' }
+  return title(id, '第 ' + (r.rev + 1) + ' 步 · ' + move(chosen.action)) +
+    (pos ? '<p>暗牌 ' + esc(pos.hand.map(tile).join(' ')) + '　指示牌 ' + esc(tile(pos.indicator)) + '</p>' : '') +
+    '<p>v4 初选' + esc(move(r.search.v4_baseline)) + '，v5 初选' + esc(move(r.search.baseline)) +
+    '。二阶进张按摸到有效牌后的最佳再进张数加权，未见张数包含其他玩家暗牌。</p>' +
+    table(['舍牌', '向听', '未见进张', '采用的门子 · 自然进张', '二阶均值', '牌效加分', '进入模拟'],
+      moves.map(c => {
+        const plan = c.wuhan.efficiency
+        const links = plan.blocks.flatMap(b => b.links.filter(l => l.used)
+          .map(l => l.tiles.map(tile).join('') + kinds[l.kind] + ' ' + l.unseen + ' 张'))
+        return [move(c.action), c.facts.shanten, c.facts.unseen_total, links.join('，') || '—',
+          fmt(plan.second?.mean), signed(plan.adjustment), c.estimate ? '是' : '否']
+      })) +
+    moves.filter(c => c.wuhan.efficiency.second).map(c =>
+      '<details><summary>' + esc(move(c.action)) + '后，摸到有效牌怎样打？</summary>' +
+      table(['摸入', '未见张数', '可选舍牌', '下一层进张'], c.wuhan.efficiency.second.steps.map(s =>
+        [tile(s.draw), s.copies, s.discard ? tile(s.discard) : '—', s.unseen])) + '</details>').join('') +
+    (q ? download(q, '下载牌效复算请求') : '')
 }
 
 function branches(id, r) {
@@ -205,6 +231,7 @@ function calculator(r) {
 
 const payoff = rows.find(x => x.result?.grid?.rows?.[0]?.base && x.result.multipliers?.rows)?.result
 const leagues = rows.filter(x => x.result?.walls)
+const efficiencyRows = rows.filter(x => x.result?.candidates?.some(c => c.wuhan?.efficiency) && !x.result.search?.fallback)
 const groups = rows.filter(x => x.result?.comparisons)
 const games = leagues.reduce((n,x) => n + x.result.games, 0)
 const samples = groups.reduce((n,x) => n + x.result.complete_samples, 0)
@@ -229,6 +256,7 @@ input[type=range]{width:100%;display:block;margin:14px 0}.controls div label+lab
 </style></head><body><main><header><small>武汉麻将　/　口口番　·　研究 08</small><h1>${defenses.length ? "主动止损与四家 L5 内战" : "规则收益与高级 AI 内战"}</h1>
 <nav>${diagnostics.length ? '<a href="#diagnose">逐牌诊断</a>' : ''}${defenses.length ? '<a href="#strategy">止损策略对照</a>' : ''}${payoff ? '<a href="#pay">规则枚举</a>' : ''}<a href="#league">${games} 副内战</a><a href="#branch">${samples} 组局面配对</a></nav></header>
 ${rows.filter(x => x.error).map(x => '<p class="bad">' + esc(x.id + ' ' + x.error.message) + '</p>').join('')}
+${efficiencyRows.length ? '<section><h2>01　/　门子质量与二阶进张</h2></section>' + sections(efficiencyRows, efficiency) : ''}
 ${defenses.length ? comparison() : ''}
 <div id="pay">${payoff ? calculator(payoff) : ''}${sections(rows.filter(x => x.result?.grid),payouts)}</div>
 <section id="league"><h2>02　/　替换一家策略的影响</h2><p>A 表示基线策略，B 表示候选。每面牌墙运行全部 16 种配桌，比较时只改变目标座位。分差为 B 减 A，区间按牌墙整组重抽。四行共享牌墙，同一策略四家均分为零。</p></section>

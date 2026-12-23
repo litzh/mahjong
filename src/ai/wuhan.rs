@@ -1,8 +1,9 @@
-//! L5 v3 比较开口、投皮和杠癞的条件收益，v4 再比较大和路线。
+//! L5 v3 比较开口、投皮和杠癞的条件收益，v4 再比较大和路线，v5 比较门子和二阶进张。
 //! 牌形、过水、承包和实际和牌收益仍由听张分析和续局裁判决定。
 use super::{Candidate, Observation, Reason, heuristic};
 use crate::{Result, model::*, score, tiles::Mapping};
 use serde::Serialize;
+mod efficiency;
 mod routes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -50,6 +51,8 @@ pub struct Plan {
     lai_adjustment: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub big_hand: Option<routes::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<efficiency::Review>,
     priority: i32,
 }
 
@@ -269,6 +272,7 @@ fn plan(input: &Observation<'_>, c: &Candidate, before: &Table, old: &Thresholds
         exposure_adjustment,
         lai_adjustment,
         big_hand: None,
+        efficiency: None,
         priority,
     })
 }
@@ -278,7 +282,7 @@ pub(super) fn shortlist(
     rows: &mut [Candidate],
     profile: super::Profile,
     priors: Option<&[Option<super::simulation::defense::Prior>]>,
-) -> Result<(Vec<usize>, Option<Action>)> {
+) -> Result<(Vec<usize>, Option<Action>, Option<Action>)> {
     let limit = profile.budget.candidates;
     let mut ranked = heuristic::ranked(input, rows);
     let table = Table::new(&input.position);
@@ -298,9 +302,13 @@ pub(super) fn shortlist(
         ranked.retain(|&i| eligible(i));
     }
     let v3 = ranked[0];
-    let routes = profile.version == 4;
+    let routes = profile.version >= 4;
     if routes {
         routes::rank(input, rows, &mut ranked, profile.style, priors)?;
+    }
+    let v4 = (profile.version >= 5).then(|| rows[ranked[0]].action.clone());
+    if v4.is_some() {
+        efficiency::rank(input, rows, &mut ranked, priors)?;
     }
     let get = |i: usize| rows[i].wuhan.as_ref().unwrap();
     let mut picked = vec![ranked[0]];
@@ -349,7 +357,7 @@ pub(super) fn shortlist(
             picked.push(i);
         }
     }
-    Ok((picked, routes.then(|| rows[v3].action.clone())))
+    Ok((picked, routes.then(|| rows[v3].action.clone()), v4))
 }
 
 #[cfg(test)]

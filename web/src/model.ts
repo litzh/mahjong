@@ -200,7 +200,7 @@ export type Progress = {
     }
   }
 }
-export const personalName = (v: number) => v === 4 ? '大和路线 v4' : v === 3 ? '武汉策略 v3' : v === 2 ? '风格估计 v2' : '个人打法 v1'
+export const personalName = (v: number) => v === 5 ? '牌效分析 v5' : v === 4 ? '大和路线 v4' : v === 3 ? '武汉策略 v3' : v === 2 ? '风格估计 v2' : '个人打法 v1'
 export const routes = {
   draw_pi: '投皮补牌', stop_pi: '投皮不补', hold_pi: '扣皮',
   draw_lai: '杠癞补牌', stop_lai: '打癞不补', hold_lai: '留癞',
@@ -216,9 +216,24 @@ export type BigHand = {
   guard: 'duty' | 'liability' | 'live_wait' | 'danger' | null
   adjustment: number
 }
+export type Efficiency = {
+  structure: number
+  blocks: {
+    tiles: string[]
+    melds: number
+    links: { tiles: string[]; kind: 'open' | 'gap' | 'edge' | 'pair' | 'jiang'; outs: string[]; unseen: number; used: boolean }[]
+  }[]
+  second: {
+    mean: number
+    steps: { draw: string; copies: number; discard: string | null; unseen: number }[]
+  } | null
+  guard: 'distance' | 'liability' | 'danger' | 'exhausted' | null
+  adjustment: number
+}
 export type Candidate = {
   wuhan?: {
     big_hand?: BigHand
+    efficiency?: Efficiency
     route: keyof typeof routes
     priority: number
     pi_left: number
@@ -307,6 +322,7 @@ export type Evaluation = {
       feng_yi_se: boolean
     }>>
     v3_baseline?: Action
+    v4_baseline?: Action
     l3_baseline?: Action
     baseline: Action
     leader: Action | null

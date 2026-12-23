@@ -201,7 +201,7 @@ fn invalid_configuration_never_falls_back() {
         json!([1]),
         json!({"level":1,"strategy":null}),
         json!({"level":6}),
-        json!({"level":5,"version":5}),
+        json!({"level":5,"version":6}),
         json!({"level":2,"style":"defensive"}),
         json!({"level":3,"style":"reckless"}),
         json!({"level":5,"strategy":"monte_carlo"}),

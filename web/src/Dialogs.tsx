@@ -222,7 +222,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       )}
       {searching.length > 0 && (
         <div className="l4-budget">
-          <h3>模拟打法与组数 <small>L4 默认使用「比赛名次」。L5 v2 估计对手风格，v3 比较开口、投皮和杠癞，v4 还会评估大和路线。L4 v7 起和 L5 的组数为上限。</small></h3>
+          <h3>模拟打法与组数 <small>L4 默认使用「比赛名次」。L5 v2 估计对手风格，v3 比较开口、投皮和杠癞，v4 评估大和路线，v5 增加门子和二阶进张比较。L4 v7 起和 L5 的组数为上限。</small></h3>
           <div className="bot-seats">
             {searching.map((s) => {
               const personal = policies[s] === 'personalized'
@@ -232,7 +232,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                   <span>{wind(s)}家</span>
                   {personal ? <select aria-label={wind(s) + '家对手模型'} value={models[s]}
                     onChange={(e) => setModels({ ...models, [s]: Number(e.target.value) })}>
-                    <option value={1}>个人打法 v1</option><option value={2}>风格估计 v2</option><option value={3}>武汉策略 v3</option><option value={4}>大和路线 v4</option>
+                    <option value={1}>个人打法 v1</option><option value={2}>风格估计 v2</option><option value={3}>武汉策略 v3</option><option value={4}>大和路线 v4</option><option value={5}>牌效分析 v5</option>
                   </select> : <select
                     aria-label={wind(s) + '家模拟打法'}
                     value={version}

@@ -711,6 +711,9 @@ dialog:has(.rule-settings) {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
 }
+.personal-level button:last-child {
+  grid-column: 1 / -1;
+}
 .rollout-level {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -772,6 +775,7 @@ dialog:has(.rule-settings) {
   font-size: 13px;
   line-height: 1.7;
 }
+.efficiency-plan,
 .big-hand-plan {
   margin: 0 0 8px;
   font-variant-numeric: tabular-nums;
@@ -779,6 +783,7 @@ dialog:has(.rule-settings) {
 .big-hand-plan > div {
   margin-top: 3px;
 }
+.efficiency-plan small,
 .big-hand-plan small {
   display: block;
   color: #abbfba;
@@ -789,6 +794,7 @@ dialog:has(.rule-settings) {
   margin: 0 0 10px;
   font-variant-numeric: tabular-nums;
 }
+.efficiency-plan summary,
 .wuhan-plan summary {
   cursor: pointer;
   color: var(--gold);

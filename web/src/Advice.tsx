@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bot } from 'lucide-react'
 import { Tile } from './Art'
-import { type Action, type Analysis, type Candidate, type BigHand, bigNames, type Evaluation, type Progress, type Seat, type StabilityCheck, type Style, styleNames, label, personalName, routes, rolloutNames, seats, tileName, wind } from './model'
+import { type Action, type Analysis, type Candidate, type BigHand, bigNames, type Efficiency, type Evaluation, type Progress, type Seat, type StabilityCheck, type Style, styleNames, label, personalName, routes, rolloutNames, seats, tileName, wind } from './model'
 
 function describe(a: Action) {
   if (a.use) return '吃 ' + a.use.map(tileName).join('、')
@@ -289,6 +289,49 @@ function BigHandPlan({ plan, rows, current }: { plan: BigHand; rows: Candidate[]
   )
 }
 
+function EfficiencyPlan({ plan, rows }: { plan: Efficiency; rows: Candidate[] }) {
+  const names = { open: '两面', gap: '坎张', edge: '边张', pair: '对子', jiang: '将对' }
+  const guards = {
+    distance: '已听牌或向听数不同', liability: '有承包或陪包风险',
+    danger: '增加点炮风险或损失', exhausted: '没有未见进张',
+  }
+  const links = plan.blocks.flatMap(b => b.links)
+  return (
+    <div className="tactics efficiency-plan">
+      <strong>门子与进张</strong>
+      {links.filter(l => l.used).map(l => <div key={l.tiles.join()}>
+        {l.tiles.map(tileName).join('')} · {names[l.kind]} · {l.outs.map(tileName).join('、') || '无进张'}（{l.unseen} 张）
+      </div>)}
+      {plan.guard && <div>{guards[plan.guard]}，不加牌效分</div>}
+      {plan.second && <>
+        <div>二阶进张平均 <b>{plan.second.mean.toFixed(2)}</b> 张</div>
+        <details>
+          <summary>比较舍牌与下一次进张</summary>
+          {rows.map(c => c.wuhan?.efficiency?.second && <div key={c.action.tile}>
+            {describe(c.action)} · 当前 {c.facts?.unseen_total} 张 · 进张后平均 {c.wuhan.efficiency.second.mean.toFixed(2)} 张
+          </div>)}
+          <strong>当前选择的摸打明细</strong>
+          {plan.second.steps.map(s => <div key={s.draw}>
+            摸{tileName(s.draw)}（余 {s.copies} 张）{s.discard && '打' + tileName(s.discard)} · {s.unseen} 张
+          </div>)}
+          <small>仅算摸到有效牌后，保持向听改善的最佳牌形。按未见张数加权，未核对下一步的番数和放炮风险。</small>
+        </details>
+      </>}
+      <details>
+        <summary>查看复合牌型和拆法</summary>
+        {plan.blocks.map(b => <div key={b.tiles.join()}>
+          <b>{b.tiles.map(tileName).join('')}</b>{b.melds > 0 && ' · 已成 ' + b.melds + ' 组'}
+          {b.links.map(l => <div key={l.tiles.join()}>
+            {l.used ? '采用' : '备选'} · {l.tiles.map(tileName).join('')} {names[l.kind]} · {l.unseen} 张
+          </div>)}
+        </div>)}
+        {!plan.blocks.length && <div>没有相连的普通牌或对子</div>}
+        <small>门子只看普通实牌，同一张牌不能重复使用。整手进张另计癞子。未见张数包含他家暗牌。</small>
+      </details>
+    </div>
+  )
+}
+
 function WuhanPlan({ current, rows }: { current: Candidate; rows: Candidate[] }) {
   const plan = current.wuhan
   if (!plan) return null
@@ -296,6 +339,7 @@ function WuhanPlan({ current, rows }: { current: Candidate; rows: Candidate[] })
   const compared = [...new Set(rows.flatMap(c => c.estimate && c.wuhan ? [routes[c.wuhan.route]] : []))]
   const payments = seats.filter(s => t.hard_draw[s] != null)
   const changes = Object.entries({
+    牌效: plan.efficiency?.adjustment ?? 0,
     大和: plan.big_hand?.adjustment ?? 0, 开口: plan.opening_adjustment, 够番: plan.fan_adjustment, 赔付: plan.exposure_adjustment, 杠癞: plan.lai_adjustment,
   }).filter(([, n]) => n !== 0).map(([k, n]) => k + ' ' + signed(n))
   const sources = (list: Seat[]) => list.map(wind).join('、') || '无'
@@ -331,7 +375,7 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
     return <p>{search.fallback === 'step_limit' ? '部分模拟尚未终局' : '局面信息不足'}，沿用 L3 建议。</p>
   }
   if (search.candidates === 1) return <p>履行推金和下雨义务后仅剩一个候选，跳过模拟。</p>
-  const base = search.v3_baseline ? '大和路线初选' : search.l3_baseline ? '武汉策略初选' : 'L3 首选'
+  const base = search.v4_baseline ? '牌效初选' : search.v3_baseline ? '大和路线初选' : search.l3_baseline ? '武汉策略初选' : 'L3 首选'
   const estimate = current.estimate
   const forecast = estimate?.forecast
   const defense = search.defense
@@ -341,7 +385,8 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
     <div className="simulation">
       <strong>{search.candidates} 个动作 · {search.complete_samples} 组配对模拟</strong>
       <div>模拟打法 · {search.personal ? personalName(version) : rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
-      {search.v3_baseline ? <div>v3 初选{describe(search.v3_baseline)} · v4 初选{describe(search.baseline)}</div>
+      {search.v4_baseline ? <div>v4 初选{describe(search.v4_baseline)} · v5 初选{describe(search.baseline)}</div>
+        : search.v3_baseline ? <div>v3 初选{describe(search.v3_baseline)} · v4 初选{describe(search.baseline)}</div>
         : search.l3_baseline && <div>L3 {describe(search.l3_baseline)} · 初选{describe(search.baseline)}</div>}
       {review && <div className="stability">
         上限 {review.limit} 组 · 首批 {review.pilot_samples} 组
@@ -415,6 +460,8 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
         </div>
       ) : <h3>当前手牌</h3>}
       {current && current !== best && <div className="preview">对比 · {describe(current.action)}</div>}
+      {current?.wuhan?.efficiency && !advice?.search?.fallback &&
+        <EfficiencyPlan plan={current.wuhan.efficiency} rows={rows} />}
       {current?.wuhan?.big_hand && !advice?.search?.fallback &&
         <BigHandPlan plan={current.wuhan.big_hand} rows={rows} current={current} />}
       {current?.wuhan && !advice?.search?.fallback && <WuhanPlan current={current} rows={rows} />}

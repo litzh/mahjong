@@ -235,12 +235,13 @@ function Study({ t, selected }: { t: Table; selected: number }) {
   const retrained = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 8, 8)
   const defense = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 9, 9)
   const needL5 = level === 5 && !!data?.advice_l3
-  const [model, setModel] = useState<1 | 2 | 3 | 4>(1)
+  const [model, setModel] = useState<1 | 2 | 3 | 4 | 5>(1)
   const habits = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 1, 1)
   const estimatedStyle = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 2, 2)
   const wuhan = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 3, 3)
   const big = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 4, 4)
-  const personal = { 1: habits, 2: estimatedStyle, 3: wuhan, 4: big }[model]
+  const efficiency = useStudyResult<Evaluation>(t, 'advice_l5', needL5 && model === 5, 5)
+  const personal = { 1: habits, 2: estimatedStyle, 3: wuhan, 4: big, 5: efficiency }[model]
   const current = needL5 ? personal : { 4: unified, 5: estimated, 6: calibrated, 7: stable, 8: retrained, 9: defense }[version]
   const code = handFor(t)[selected]
   const opts = data?.options
@@ -289,6 +290,7 @@ function Study({ t, selected }: { t: Table; selected: number }) {
               <button aria-pressed={model === 2} onClick={() => setModel(2)}>风格估计 v2</button>
               <button aria-pressed={model === 3} onClick={() => setModel(3)}>武汉策略 v3</button>
               <button aria-pressed={model === 4} onClick={() => setModel(4)}>大和路线 v4</button>
+              <button aria-pressed={model === 5} onClick={() => setModel(5)}>牌效分析 v5</button>
             </div>
           )}
           {(needL4 || needL5) && !current ? <p role="status">正在模拟候选动作…</p>

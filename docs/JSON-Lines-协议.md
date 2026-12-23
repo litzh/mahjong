@@ -170,9 +170,9 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `ai.evaluate` 对局 | 同上 | `wind` | 全部合法动作的评价，`scope:"all"` |
 | `ai.evaluate` 独立 | `position,actions,profile,bot_seed` | `rev` 默认 0、本人可见的 `events`、`wind` | 仅比较给定动作，`scope:"subset"`，不抽取动作 |
 
-`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI，传 `{"level":5}` 选择对手建模。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`，L5 为 `personalized`。L0 至 L3 的 `version` 为 1，L5 支持 1 至 4，默认 1。L4 支持 1 至 9。L4 省略版本时使用第 4 版，第 5 至 9 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4、L5 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
+`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI，传 `{"level":5}` 选择对手建模。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`，L5 为 `personalized`。L0 至 L3 的 `version` 为 1，L5 支持 1 至 5，默认 1。L4 支持 1 至 9。L4 省略版本时使用第 4 版，第 5 至 9 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4、L5 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
 
-**本人风格**由 `profile.style` 指定，默认均衡 `balanced`。L3 至 L5 还支持进攻 `aggressive`、防守 `defensive`、做大牌 `big_hand`。它作用于本人的候选评分、吃碰后续舍牌和搜索入围顺序。吃碰意愿的额外分值用 `CLAIM_PREFERENCE` 标明。每家可分别设置，存档保留完整配置。L5 第 2 至 4 版在模拟中按公开证据估计他家的风格，不能用实局对手的预设代替推断。参见[风格对照请求](../examples/l5-styles.jsonl)。
+**本人风格**由 `profile.style` 指定，默认均衡 `balanced`。L3 至 L5 还支持进攻 `aggressive`、防守 `defensive`、做大牌 `big_hand`。它作用于本人的候选评分、吃碰后续舍牌和搜索入围顺序。吃碰意愿的额外分值用 `CLAIM_PREFERENCE` 标明。每家可分别设置，存档保留完整配置。L5 第 2 至 5 版在模拟中按公开证据估计他家的风格，不能用实局对手的预设代替推断。参见[风格对照请求](../examples/l5-styles.jsonl)。
 
 全求人计番与承包分别处理。四组明开、单钓点炮和时默认在 `patterns` 和 `items` 中列出 `quan_qiu_ren`。按自摸计的抢杠及其他自摸没有全求人。关闭 `quan_qiu_ren_da_hu` 只取消该番种。全求人本身不放宽将牌限制。仅点炮张为二五八时检查出牌前全将豁免，按点炮算的抢杠同理。若独立分析缺少当时手牌，`missing` 中的 `quan_qiu_ren_exemption` 表示豁免未知。这个名称仅用于缺失提示和旧谱兼容，新局不接受该配置。抢杠和全求人同时触发时，`liability` 同一座位可有两条原因，实际按一人分摊。详见[规则配置](规则配置.md)。
 
@@ -231,9 +231,11 @@ L2 至 L5 有评分时还会返回以下字段，见[可执行示例](../example
 
 L5 v1 和 v2 沿用 L4 第 9 版的预算、候选、持牌推断、分家模拟、攻防复核和比赛评价。下文第 9 版的字段及限制均适用于 L5，另增加 [个人打法](AI设计.md#personal)。[六个请求示例](../examples/l5.jsonl)可复算两处决策分歧。
 
-L5 v3 继承 v2 的对手估计，另用[武汉策略](AI设计.md#wuhan)决定初选、入围动作和本人续局。下文第 9 版的攻防、改选复核与名次评价在 v3 和 v4 中均以 `search.baseline` 为初选。涉及首次开口、投皮或打癞的配对比较跑满组数。存在能履行推金和下雨义务的动作时，标有 `RETAIN_PI_RISK` 或 `MISS_RAIN` 的动作仍列在候选中，但不参与模拟。筛选后只剩一项时直接选取，`search.candidates=1`，组数和分支数均为 0，无收益估计。见[同局面示例](../examples/l5-wuhan.jsonl)。
+L5 v3 继承 v2 的对手估计，另用[武汉策略](AI设计.md#wuhan)决定初选、入围动作和本人续局。下文第 9 版的攻防、改选复核与名次评价在 v3 至 v5 中均以 `search.baseline` 为初选。涉及首次开口、投皮或打癞的配对比较跑满组数。存在能履行推金和下雨义务的动作时，标有 `RETAIN_PI_RISK` 或 `MISS_RAIN` 的动作仍列在候选中，但不参与模拟。筛选后只剩一项时直接选取，`search.candidates=1`，组数和分支数均为 0，无收益估计。见[同局面示例](../examples/l5-wuhan.jsonl)。
 
 L5 v4 在 v3 的初筛上比较[大和路线](AI设计.md#routes)。吃碰按 `facts.follow_up` 的计划推演，保留原 L3 分数和候选动作。若路线调整改变了初选，配对比较跑满组数。新增的初筛分只影响排序，模拟仍按实际结算计算净分。见[十二个单步请求](../examples/l5-routes.jsonl)。
+
+L5 v5 在 v4 初选为普通舍牌时对同向听候选比较[门子与二阶进张](AI设计.md#efficiency)。用[东家两次舍牌](../examples/l5-efficiency.jsonl)复算。初筛分不改变原有 `score`、进张明细和模拟净分。
 
 L4 和 L5 接受可选的 `profile.budget` 对象。传 `{"level":4,"budget":{"samples":4}}` 只改组数，其余字段采用默认值。响应和牌桌存档会展开预算。三项均为整数，乘积不得超过 32768。
 
@@ -247,17 +249,21 @@ L4 和 L5 接受可选的 `profile.budget` 对象。传 `{"level":4,"budget":{"s
 
 | 字段 | 含义 |
 | --- | --- |
-| `search.baseline,leader,compared_to` | 初选动作、模拟平均净分最高的动作和它的比较对象。优先与初选比较，第一名就是初选时与第二名比较。除 L5 v3、v4 外初选为 L3 首选 |
-| `search.l3_baseline?` | L5 v3、v4 建好采样器后提供，保留未经武汉策略调整的 L3 首选，步数耗尽回退到该动作 |
-| `search.v3_baseline?` | L5 v4 在调整大和路线之前的 v3 初选，v3 完成模拟后可能另有选择 |
-| `candidates[].wuhan?` | L5 v3、v4 进行初筛时提供。`route` 为 `draw_pi,stop_pi,hold_pi`（投皮补、不补、扣皮）、`draw_lai,stop_lai,hold_lai`（打癞补、不补、留癞）或 `open,claim,pass,kong,discard`。`pi_left,lai_left` 为处理后的皮子、癞子数量，吃碰计入 `facts.follow_up`，尚未补牌 |
+| `search.baseline,leader,compared_to` | 初选动作、模拟平均净分最高的动作和它的比较对象。优先与初选比较，第一名就是初选时与第二名比较。除 L5 v3 至 v5 外初选为 L3 首选 |
+| `search.l3_baseline?` | L5 v3 至 v5 建好采样器后提供，保留未经武汉策略调整的 L3 首选，步数耗尽回退到该动作 |
+| `search.v3_baseline?` | L5 v4、v5 在调整大和路线之前的 v3 初选，v3 完成模拟后可能另有选择 |
+| `search.v4_baseline?` | v5 保留的 v4 初选，尚未比较门子质量或进行模拟 |
+| `candidates[].wuhan?` | L5 v3 至 v5 进行初筛时提供。`route` 为 `draw_pi,stop_pi,hold_pi`（投皮补、不补、扣皮）、`draw_lai,stop_lai,hold_lai`（打癞补、不补、留癞）或 `open,claim,pass,kong,discard`。`pi_left,lai_left` 为处理后的皮子、癞子数量，吃碰计入 `facts.follow_up`，尚未补牌 |
 | `wuhan.thresholds` | 假设普通小和，`hard_draw,soft_draw` 分别为硬、软自摸逐家番数，`six_gap,gold_gap` 为硬自摸最低一家的六番与十番缺口。`hard_discard_sources,soft_discard_sources` 列出由哪家点炮时三家均够六番。只看番数，不能据此确认可和 |
 | `wuhan.exposure` | 按已开口对手分组。假设该家硬自摸小和，本人应付分数有变化时列出 `before,after`。未达起和线记 0，计公开倍率，未考虑承包转移 |
-| `wuhan.priority` | 初筛分，等于原 `score` 加上 `opening_adjustment,fan_adjustment,exposure_adjustment,lai_adjustment`，v4 再加 `big_hand.adjustment`。不加到模拟净分 |
-| `wuhan.big_hand.paths[]` | 仅 v4。`pattern` 为 `peng_peng_hu,qing_wan,qing_bing,qing_tiao,jiang_yi_se,feng_yi_se` 之一。列出接近成牌的路线，按单条估值 `value` 降序。`shanten` 为该牌型向听数，`unseen` 为过滤记忆后的未见进张，含他家暗牌 |
+| `wuhan.priority` | 初筛分，等于原 `score` 加上 `opening_adjustment,fan_adjustment,exposure_adjustment,lai_adjustment`，v4 起加 `big_hand.adjustment`，v5 还加 `efficiency.adjustment`。不加到模拟净分 |
+| `wuhan.big_hand.paths[]` | v4、v5。`pattern` 为 `peng_peng_hu,qing_wan,qing_bing,qing_tiao,jiang_yi_se,feng_yi_se` 之一。列出接近成牌的路线，按单条估值 `value` 降序。`shanten` 为该牌型向听数，`unseen` 为过滤记忆后的未见进张，含他家暗牌 |
 | `wuhan.big_hand.paths[].live` | 已开口且该牌型零向听时，至少有一种来源可和且裁判计入此牌型的未见张数。同一张不因来源多而累加。`0` 表示没有确认可和的牌，其他阶段为 `null` |
 | `wuhan.big_hand.lost` | 与过牌比较，无过牌时与 v3 初选比较。列出因固定牌组而无法再完成的有价值路线 |
 | `wuhan.big_hand.guard,adjustment` | `duty` 漏推或漏雨，`liability` 喂清一色第三口或全求人承包风险，`live_wait` 活听张数减少，`danger` 预测风险上升。触发时 `adjustment` 为 0，动作仍按已有规则处理。无此限制时 `guard` 为 `null`，也可能没有额外加分 |
+| `wuhan.efficiency?` | 仅 v5。普通舍牌的自然牌形分 `structure`、各组 `blocks`、二阶进张 `second`、初筛加分 `adjustment`。`guard` 为 `distance`、`exhausted`、`liability`、`danger` 时不加分，分别对应已听或向听不同、无进张、责任风险、点炮风险。无保护时为 null |
+| `wuhan.efficiency.blocks[]` | 同门相邻牌块的 `tiles`、采用的面子数 `melds`、估值 `value` 和可能拆法 `links`。每个搭子有 `tiles,outs,unseen,used`，表示牌张、仍有未见实牌的牌面、张数和是否采用。`kind` 为 `open,gap,edge,pair,jiang`，依次为两面、坎张、边张、普通对子、将对 |
+| `wuhan.efficiency.second` | 与 v4 初选同为一或两向听且有未见进张时计算，其余为 null。`steps[]` 列出模拟摸入牌 `draw`、未见数 `copies`、保持向听改善的最佳舍牌 `discard` 和再进张数 `unseen`。`weighted` 为各项张数乘积之和，`mean` 为该和除以第一层总进张数。只按牌形，未计下一步能否足番或实际报和 |
 | `search.candidates,simulations,complete_samples` | 实际入围动作数、本副试跑分支总数、本副全部分支都到达终局的组数 |
 | `search.repeat_simulations?` | 开启连庄的 L4 第 3 至 9 版完成本副模拟后，额外试跑的副数。同一组内连庄且金顶状态一致的候选共用结果 |
 | `search.mean_delta,ci95,evidence` | 第一名减去比较对象的平均净分差、配对 95% 区间和证据。净分决策在区间下界大于零（`positive_interval`）时才允许改选，否则保留初选。名次决策另见 `search.wind` |
@@ -265,7 +271,7 @@ L4 和 L5 接受可选的 `profile.budget` 对象。传 `{"level":4,"budget":{"s
 | `search.opponents?` 第 6 至 9 版 | `opening_discards` 为使用的牌河前缀张数（0 至 7）。`basic,shape,adaptive` 为实际分配给基础、牌形和攻防的模拟组数，第 6 版合计为 `budget.samples`，第 7 至 9 版合计为实际执行组数，提前结束时也按实列出 |
 | `search.opponents[座位].evidence` | 第 6 至 9 版提供 `chi,peng,kong`（吃、碰含加杠、点杠次数）、`links`（可能拆搭的连续牌对数）、`previous_hands`（使用的历史副数）以及 `likelihood`（L1、L2、L3 相对权重，除以三项之和得到概率）。不包含真实等级或其他座位暗牌 |
 | `search.personal?` | 仅 L5 建好采样器后提供。以三家对手的座位为键。每家含 `current`、`previous` 两组公开计数（格式同 `personal.seats` 的单项）、`previous_hands` 及 `random_guard`。无可用历史时此前计数与副数均为 0 |
-| `search.personal[座位].style?` | 仅 L5 v2 至 v4 在完整记住牌河归属、顺序和数量，有本副或历史记录且未触发随机保护时提供。四个字段 `balanced,aggressive,defensive,big_hand` 是模型估计的千分比，合计 1000。按四项混合修正动作权重，缺少时沿用 v1 的权重。见[自我对战校准](AI设计.md#styles) |
+| `search.personal[座位].style?` | 仅 L5 v2 至 v5 在完整记住牌河归属、顺序和数量，有本副或历史记录且未触发随机保护时提供。四个字段 `balanced,aggressive,defensive,big_hand` 是模型估计的千分比，合计 1000。按四项混合修正动作权重，缺少时沿用 v1 的权重。见[自我对战校准](AI设计.md#styles) |
 | `search.personal[座位].weights` | `chi,peng,outer,jiang` 分别调整吃、碰或点杠、弃幺九字和弃将。范围 50 至 200，100 表示不调整。仅在模拟中对同优先级已有权重的动作乘相应比例后重新归一化。触发随机保护时均为 100 |
 | `search.inference` | 第 3 至 9 版建好采样器后返回按座位分组的持牌推断线索。省略本人和没有线索的对手，空对象表示均匀分配 |
 | `search.stability?` | 第 7 至 9 版成功完成搜索后提供。含组数上限 `limit`、首批组数 `pilot_samples`、后批组数 `confirmation_samples`（为 0 表示提前结束），以及净分复核 `net`、名次复核 `placement` |

@@ -48,7 +48,7 @@ impl Strategy {
     fn latest_version(self) -> u32 {
         match self {
             Self::MonteCarlo => 9,
-            Self::Personalized => 4,
+            Self::Personalized => 5,
             _ => 1,
         }
     }

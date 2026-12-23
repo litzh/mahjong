@@ -1629,3 +1629,126 @@ fn v4_does_not_reward_risky_discards() {
         }
     }
 }
+
+fn efficiency_example(id: &str) -> Value {
+    request(include_str!("../examples/l5-efficiency.jsonl"), id)
+}
+
+fn discard_row<'a>(r: &'a Value, tile: &str) -> &'a Value {
+    r["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["action"]["type"] == "discard" && c["action"]["tile"] == tile)
+        .unwrap()
+}
+
+#[test]
+fn v5_round_five_keeps_the_live_two_sided_link_before_sampling() {
+    let mut e = Engine::study();
+    let mut q = efficiency_example("round5-34b");
+    let new = ok(&mut e, q.clone());
+    q["params"]["profile"]["version"] = json!(4);
+    let old = ok(&mut e, q);
+    assert_eq!(selected(&old)["tile"], "3b");
+    assert_eq!(new["search"]["v4_baseline"], old["search"]["baseline"]);
+    assert_eq!(new["search"]["baseline"]["tile"], "4t");
+    assert_eq!(selected(&new)["tile"], "4t");
+    for (t, total) in [("3b", 588), ("4w", 664), ("4t", 702), ("6t", 702)] {
+        let row = discard_row(&new, t);
+        let before = discard_row(&old, t);
+        assert_eq!(row["facts"], before["facts"]);
+        assert!(before["wuhan"].get("efficiency").is_none());
+        assert_eq!(row["facts"]["shanten"], 2);
+        assert_eq!(row["facts"]["unseen_total"], 32);
+        let second = &row["wuhan"]["efficiency"]["second"];
+        assert_eq!(second["weighted"], total);
+        assert_eq!(second["mean"], total as f64 / 32.);
+        let steps = second["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 9);
+        assert_eq!(
+            steps
+                .iter()
+                .map(|s| s["copies"].as_u64().unwrap())
+                .sum::<u64>(),
+            32
+        );
+        if t.ends_with('t') {
+            assert!(before["estimate"].is_null());
+            assert!(row["estimate"].is_object());
+            let link = &row["wuhan"]["efficiency"]["blocks"][1]["links"][0];
+            assert_eq!(link["kind"], "open");
+            assert_eq!(link["unseen"], 7);
+            assert_eq!(link["outs"], json!(["2b", "5b"]));
+            assert_eq!(
+                steps.iter().find(|s| s["draw"] == "5b").unwrap()["unseen"],
+                31
+            );
+        }
+    }
+    // 实际已打过 3 饼，下一巡摸 5 饼。再拆条子会退向听。
+    let later = ok(&mut e, efficiency_example("round5-45b"));
+    assert_eq!(selected(&later)["tile"], "4b");
+    assert_eq!(discard_row(&later, "4b")["facts"]["shanten"], 1);
+    for t in ["4t", "6t"] {
+        let row = discard_row(&later, t);
+        assert_eq!(row["facts"]["shanten"], 2);
+        assert_eq!(row["wuhan"]["efficiency"]["guard"], "distance");
+        assert_eq!(row["wuhan"]["efficiency"]["adjustment"], 0);
+    }
+}
+
+#[test]
+fn v5_uses_only_remembered_tiles_and_can_break_an_exhausted_open_link() {
+    let mut e = Engine::study();
+    let mut q = efficiency_example("round5-34b");
+    let p = &mut q["params"]["position"];
+    p["rivers"]["C"] = json!(["2z", "1z", "3z", "2b", "2b", "2b", "5b", "5b"]);
+    p["wall_left"] = json!(54);
+    let few = ok(&mut e, q.clone());
+    assert_eq!(selected(&few)["tile"], "3b");
+    let report = &discard_row(&few, "4t")["wuhan"]["efficiency"];
+    assert_eq!(report["blocks"][1]["links"][0]["unseen"], 2);
+    assert!(
+        report["second"]["mean"].as_f64().unwrap()
+            < discard_row(&few, "3b")["wuhan"]["efficiency"]["second"]["mean"]
+                .as_f64()
+                .unwrap()
+    );
+    q["params"]["profile"]["perception"] = json!({"level":0});
+    let forgotten = ok(&mut e, q.clone());
+    q["params"]["position"]["rivers"]["C"] =
+        json!(["2z", "1z", "3z", "3t", "7w", "9w", "1b", "1b"]);
+    assert_eq!(forgotten, ok(&mut e, q));
+    assert_eq!(
+        discard_row(&forgotten, "4t")["wuhan"]["efficiency"]["blocks"][1]["links"][0]["unseen"],
+        8
+    );
+}
+
+#[test]
+fn v5_keeps_risk_guards_and_fallback() {
+    let mut e = Engine::study();
+    for (id, reason) in [("danger-v4", "danger"), ("feng-v4", "liability")] {
+        let mut q = route_example(id);
+        q["params"]["profile"]["version"] = json!(5);
+        let result = ok(&mut e, q);
+        let protected: Vec<_> = result["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["wuhan"]["efficiency"]["guard"] == reason)
+            .collect();
+        assert!(!protected.is_empty());
+        assert!(
+            protected
+                .iter()
+                .all(|r| r["wuhan"]["efficiency"]["adjustment"] == 0)
+        );
+    }
+    let mut q = efficiency_example("round5-34b");
+    q["params"]["profile"]["budget"] = json!({"max_steps":1});
+    let r = ok(&mut e, q);
+    assert_eq!(r["search"]["fallback"], "step_limit");
+    assert_eq!(selected(&r), &r["search"]["l3_baseline"]);
+}

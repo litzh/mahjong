@@ -73,6 +73,8 @@ pub struct Search {
     pub l3_baseline: Option<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub v3_baseline: Option<Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v4_baseline: Option<Action>,
     pub baseline: Action,
     pub leader: Option<Action>,
     pub compared_to: Option<Action>,
@@ -134,6 +136,7 @@ pub(in crate::ai) fn evaluate(
         defense: None,
         l3_baseline: None,
         v3_baseline: None,
+        v4_baseline: None,
         baseline: rows[shortlist[0]].action.clone(),
         leader: None,
         compared_to: None,
@@ -240,7 +243,7 @@ pub(in crate::ai) fn evaluate(
         );
         search.personal = Some(habits);
     }
-    let routes = personalized && profile.version == 4;
+    let routes = personalized && profile.version >= 4;
     let priors = if routes
         && rows
             .iter()
@@ -260,7 +263,7 @@ pub(in crate::ai) fn evaluate(
         None
     };
     if config.self_style.is_some() {
-        (shortlist, search.v3_baseline) =
+        (shortlist, search.v3_baseline, search.v4_baseline) =
             crate::ai::wuhan::shortlist(input, rows, profile, priors.as_deref())?;
         search.l3_baseline = Some(search.baseline);
         search.baseline = rows[shortlist[0]].action.clone();
