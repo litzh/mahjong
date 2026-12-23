@@ -69,6 +69,10 @@ pub struct Search {
     pub(crate) stability: Option<stability::Review>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) defense: Option<defense::Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub l3_baseline: Option<Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v3_baseline: Option<Action>,
     pub baseline: Action,
     pub leader: Option<Action>,
     pub compared_to: Option<Action>,
@@ -128,6 +132,8 @@ pub(in crate::ai) fn evaluate(
         wind: None,
         stability: None,
         defense: None,
+        l3_baseline: None,
+        v3_baseline: None,
         baseline: rows[shortlist[0]].action.clone(),
         leader: None,
         compared_to: None,
@@ -146,6 +152,7 @@ pub(in crate::ai) fn evaluate(
         .ok_or_else(|| invalid("版本超出随机流范围"))?;
     let sample_seed = tiles::derive_seed(&tiles::derive_seed(bot_seed, u64::MAX - 4)?, stream)?;
     let mut config = Config {
+        self_style: (personalized && profile.version >= 3).then_some(profile.style),
         mix: None,
         personal: None,
         lineups: Vec::new(),
@@ -198,17 +205,69 @@ pub(in crate::ai) fn evaluate(
         );
         search.personal = Some(habits);
     }
+    let routes = personalized && profile.version == 4;
+    let priors = if routes
+        && rows
+            .iter()
+            .any(|c| matches!(c.action, Action::Discard { .. }))
+        && input
+            .seat
+            .others()
+            .into_iter()
+            .any(|s| input.position.openings(s) > 0)
+    {
+        Some(defense::priors(
+            input,
+            rows,
+            search.opponents.as_ref().unwrap(),
+        )?)
+    } else {
+        None
+    };
+    if config.self_style.is_some() {
+        (shortlist, search.v3_baseline) =
+            crate::ai::wuhan::shortlist(input, rows, profile, priors.as_deref())?;
+        search.l3_baseline = Some(search.baseline);
+        search.baseline = rows[shortlist[0]].action.clone();
+        search.candidates = shortlist.len();
+        if shortlist.len() == 1 {
+            // 下雨、推金等约束只留下一个安全动作，不生成虚假的配对结果。
+            for c in rows.iter_mut() {
+                c.weight = usize::from(c.action == search.baseline);
+                if c.weight > 0 {
+                    c.reasons.retain(|r| *r != Reason::BelowCutoff);
+                } else if !c.reasons.contains(&Reason::BelowCutoff) {
+                    c.reasons.push(Reason::BelowCutoff);
+                }
+            }
+            return Ok(Some(search));
+        }
+    }
     let defense = if version >= 9 {
         defense::Plan::prepare(
             input,
             rows,
             &mut shortlist,
             search.opponents.as_ref().unwrap(),
+            priors,
         )?
     } else {
         None
     };
     let actions: Vec<_> = shortlist.iter().map(|&i| rows[i].action.clone()).collect();
+    // 开口、投皮和杠癞的取舍使用完整配对预算，不由首批样本提前终止。
+    let strategic = config.self_style.is_some()
+        && shortlist.iter().any(|&i| {
+            use crate::ai::wuhan::Route::*;
+            matches!(
+                rows[i].wuhan.as_ref().unwrap().route,
+                Open | DrawPi | StopPi | DrawLai | StopLai
+            )
+        });
+    // 纯舍牌比较沿用已校准的续局，避免无关分支的打法变化干扰弃牌排序。
+    if !strategic {
+        config.self_style = None;
+    }
     let review = version >= 7;
     let split = if review {
         budget.samples / 2
@@ -228,7 +287,12 @@ pub(in crate::ai) fn evaluate(
     if review
         && failures.is_empty()
         && trials.iter().all(|t| t.complete)
-        && (defense.as_ref().is_some_and(|p| p.alternative.is_some())
+        && (strategic
+            || search
+                .v3_baseline
+                .as_ref()
+                .is_some_and(|v3| *v3 != search.baseline)
+            || defense.as_ref().is_some_and(|p| p.alternative.is_some())
             || stability::expand(&trials, input.seat, wind, repeat_dealer))
     {
         let (more, errors) = run(split..budget.samples);
@@ -267,7 +331,7 @@ pub(in crate::ai) fn evaluate(
             return Ok(Some(search.fallback(rows, "step_limit")));
         }
     }
-    // 同分沿用 L3 优先级。启发式分仅负责初筛，不与结算分相加。
+    // 同分沿用初筛优先级。启发式分仅负责初筛，不与结算分相加。
     let mut report =
         estimate::summarize(&actions, &actions, &trials, 0, &config)?.expect("全部样本均已完成");
     let leader = &report.ranking[0].action;
@@ -278,14 +342,14 @@ pub(in crate::ai) fn evaluate(
             .pairs
             .iter()
             .find(|pair| pair.right == search.baseline)
-            .expect("排名第一的动作已与 L3 首选配对")
+            .expect("排名第一的动作已与初筛首选配对")
     };
     search.leader = Some(leader.clone());
     search.compared_to = Some(lead.right.clone());
     search.mean_delta = Some(lead.mean_delta);
     search.ci95 = lead.ci95;
     search.evidence = stats::evidence(lead.ci95);
-    // 短预算下罕见的大额结算足以改变均值。只有配对区间下界为正才推翻 L3 首选。
+    // 短预算下罕见的大额结算足以改变均值。只有配对区间下界为正才推翻初筛首选。
     let mut choice = if lead.ci95.is_some_and(|[lo, _]| lo > 0.) {
         leader.clone()
     } else {
@@ -340,6 +404,11 @@ pub(in crate::ai) fn evaluate(
             choice = decision.leader.clone();
         }
         search.wind = Some(decision);
+    }
+    // v3 可能把原来的 L3 首选移出短名单。所有回退出口之后才能清除原权重。
+    for c in rows.iter_mut().filter(|c| c.weight > 0) {
+        c.weight = 0;
+        c.reasons.push(Reason::BelowCutoff);
     }
     for result in report.ranking {
         let c = rows.iter_mut().find(|c| c.action == result.action).unwrap();

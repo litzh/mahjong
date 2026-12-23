@@ -754,7 +754,27 @@ fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
                     restored.archive()["session"]["players"]["C"]["style"],
                     "defensive"
                 );
-                assert!(t.advice_l5_with_version(Some(3)).is_err());
+                let local = t.advice_l5_with_version(Some(3)).unwrap();
+                assert_eq!(local["profile"]["version"], 3);
+                assert_eq!(restored.advice_l5_with_version(Some(3)).unwrap(), local);
+                assert_eq!(
+                    t.branch(new_id(), 0)
+                        .unwrap()
+                        .advice_l5_with_version(Some(3))
+                        .unwrap(),
+                    local
+                );
+                let routes = t.advice_l5_with_version(Some(4)).unwrap();
+                assert_eq!(routes["profile"]["version"], 4);
+                assert_eq!(restored.advice_l5_with_version(Some(4)).unwrap(), routes);
+                assert_eq!(
+                    t.branch(new_id(), 0)
+                        .unwrap()
+                        .advice_l5_with_version(Some(4))
+                        .unwrap(),
+                    routes
+                );
+                assert!(t.advice_l5_with_version(Some(5)).is_err());
                 let personal = t.advice_l5().unwrap();
                 assert_eq!(personal["profile"]["level"], 5);
                 assert_eq!(personal["search"]["personal"]["B"]["previous_hands"], 1);

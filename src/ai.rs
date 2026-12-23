@@ -4,6 +4,7 @@ mod heuristic;
 pub mod perception;
 mod sampling;
 pub(crate) mod simulation;
+pub(crate) mod wuhan;
 pub use crate::competition::WindContext;
 #[cfg(feature = "web")]
 pub(crate) use heuristic::overview;
@@ -39,7 +40,7 @@ impl Strategy {
     fn latest_version(self) -> u32 {
         match self {
             Self::MonteCarlo => 9,
-            Self::Personalized => 2,
+            Self::Personalized => 4,
             _ => 1,
         }
     }
@@ -259,6 +260,8 @@ pub struct Candidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Estimate>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub wuhan: Option<wuhan::Plan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub facts: Option<Facts>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terms: Vec<Term>,
@@ -289,6 +292,7 @@ impl Candidate {
             score: None,
             reasons: vec![],
             estimate: None,
+            wuhan: None,
             facts: None,
             terms: vec![],
             win: None,

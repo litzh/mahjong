@@ -1,6 +1,6 @@
 //! 同一个样本的各候选共享起点和选牌随机流。排序只取所有候选共同完成的样本。
 mod behavior;
-mod defense;
+pub(in crate::ai) mod defense;
 mod estimate;
 pub(in crate::ai) mod opponents;
 pub(crate) mod personal;
@@ -64,6 +64,7 @@ impl Player {
         seat: Seat,
         seed: &str,
         personal: Option<personal::Weights>,
+        self_style: Option<super::Style>,
     ) -> Result<Action> {
         let (model, perception) = match self {
             Self::Policy(p) if personal.is_some() && p.strategy == Strategy::Basic => {
@@ -92,6 +93,7 @@ impl Player {
             seed,
             model,
             personal,
+            self_style,
         )
     }
 }
@@ -121,6 +123,8 @@ pub(crate) struct Config {
     profile: Player,
     #[serde(default = "opponents")]
     opponents: [Player; 3],
+    #[serde(skip)]
+    self_style: Option<super::Style>,
     #[serde(skip)]
     mix: Option<[opponents::Mix; 3]>,
     #[serde(skip)]
@@ -199,6 +203,7 @@ impl Sample {
 }
 
 struct Trial<'a> {
+    self_style: Option<super::Style>,
     seat: Seat,
     players: &'a Seats<Player>,
     personal: Option<&'a Seats<personal::Weights>>,
@@ -223,6 +228,7 @@ impl Trial<'_> {
                     s,
                     &self.bot_seed,
                     self.personal.and_then(|h| h.get(&s)).copied(),
+                    self.self_style.filter(|_| s == self.seat),
                 )
             })?;
             if result["rejected"]
@@ -362,6 +368,7 @@ fn repeat_deals(
                     seat,
                     players: &players,
                     personal: config.personal.as_ref(),
+                    self_style: config.self_style,
                     max_steps: remaining.min(config.max_steps),
                     bot_seed: tiles::derive_seed(&config.sample_seed, BOT | index)?,
                 };
@@ -409,6 +416,7 @@ fn play_range(
                 seat,
                 players: &players,
                 personal: config.personal.as_ref(),
+                self_style: config.self_style,
                 max_steps: config.max_steps,
                 bot_seed: tiles::derive_seed(&config.sample_seed, PLAY_STREAM | u64::from(index))?,
             };

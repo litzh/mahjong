@@ -6,7 +6,7 @@ use serde_json::json;
 
 #[derive(Debug, Serialize)]
 pub struct Plan {
-    routes: Routes,
+    pub(in crate::ai) routes: Routes,
     waits: Vec<Wait>,
     // 假定下一次普通自摸为小和、硬和，预测离起和还差几番。
     hard_draw_shortfall: Seats<Option<u32>>,
@@ -47,6 +47,19 @@ struct Threat {
 }
 
 impl Plan {
+    // 同一张未见牌可有多个来源，只有裁判实际选中该番种才记一次。
+    pub(in crate::ai) fn winning_pattern(&self, tile: Tile, pattern: &str) -> bool {
+        self.waits.iter().any(|w| {
+            w.tile == tile
+                && w.by_source.iter().any(|row| {
+                    row["can_hu"] == true
+                        && row["patterns"]
+                            .as_array()
+                            .is_some_and(|ps| ps.iter().any(|p| p == pattern))
+                })
+        })
+    }
+
     pub(in crate::ai) fn feeds_or_liable(&self) -> bool {
         self.threats
             .values()

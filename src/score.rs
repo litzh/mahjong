@@ -546,7 +546,7 @@ pub(crate) fn closed_for_multiplier(p: &Position, seat: Seat) -> bool {
     }
 }
 
-fn multiplier(p: &Position, w: Seat, s: Seat, gold: bool, interim: bool) -> i32 {
+pub(crate) fn multiplier(p: &Position, w: Seat, s: Seat, gold: bool, interim: bool) -> i32 {
     let mode = p.rules.interim_multiplier;
     if interim && mode == InterimMultiplier::None {
         return 1;

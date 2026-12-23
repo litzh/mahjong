@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Bot } from 'lucide-react'
 import { Tile } from './Art'
-import { type Action, type Analysis, type Candidate, type Evaluation, type Progress, type Seat, type StabilityCheck, type Style, styleNames, label, rolloutNames, seats, tileName, wind } from './model'
+import { type Action, type Analysis, type Candidate, type BigHand, bigNames, type Evaluation, type Progress, type Seat, type StabilityCheck, type Style, styleNames, label, personalName, routes, rolloutNames, seats, tileName, wind } from './model'
 
 function describe(a: Action) {
   if (a.use) return '吃 ' + a.use.map(tileName).join('、')
@@ -58,7 +58,7 @@ function explanation(candidate: Candidate, best: Candidate, second?: Candidate) 
     const target = candidate === best ? describe(other.action) : '建议动作'
     if (gap) parts.push('比' + target + (gap > 0 ? '多 ' : '少 ') + Math.abs(gap) + ' 向听')
     else if (diff) parts.push('与' + target + '向听数相同，未见进张' + (diff > 0 ? '多 ' : '少 ') + Math.abs(diff) + ' 张')
-    else if (candidate.score === other.score) parts.push('与' + describe(other.action) + '评分相同')
+    else if ((candidate.wuhan?.priority ?? candidate.score) === (other.wuhan?.priority ?? other.score)) parts.push('与' + describe(other.action) + '评分相同')
   }
   return parts.join('。')
 }
@@ -267,10 +267,71 @@ function riskPercent(p: number) {
   return p < 0.0001 ? '低于 0.01%' : (p * 100).toFixed(2) + '%'
 }
 
+function BigHandPlan({ plan, rows, current }: { plan: BigHand; rows: Candidate[]; current: Candidate }) {
+  const reasons = {
+    duty: '有漏推或漏雨风险', liability: '可能喂第三口或触发全求人承包',
+    live_wait: '会减少活听张数', danger: '本张或后续出牌风险较高',
+  }
+  const other = rows.find(c => c !== current && c.action.type === 'pass')
+  return (
+    <div className="tactics big-hand-plan">
+      <strong>大和路线</strong>
+      {plan.paths.map(p => <div key={p.pattern}>
+        <b>{bigNames[p.pattern]}</b> · {distance(p.shanten)}
+        <div>未见进张 {p.unseen} 张{p.live != null && ' · 可和本牌型 ' + p.live + ' 张'}</div>
+      </div>)}
+      {!plan.paths.length && <div>没有接近成牌的大和路线</div>}
+      {!!plan.lost.length && <div>{other ? '相比过牌，' : ''}将放弃{plan.lost.map(k => bigNames[k]).join('、')}</div>}
+      {plan.guard && plan.paths.length > 0 && <div>{reasons[plan.guard]}，不加做牌分</div>}
+      {plan.adjustment > 0 && <div>保留{bigNames[plan.paths[0].pattern]} · 初筛 {signed(plan.adjustment)}</div>}
+      <small>只列两向听以内、且比最快路线至多慢一步的牌型。未见牌包含他家暗牌。</small>
+    </div>
+  )
+}
+
+function WuhanPlan({ current, rows }: { current: Candidate; rows: Candidate[] }) {
+  const plan = current.wuhan
+  if (!plan) return null
+  const t = plan.thresholds
+  const compared = [...new Set(rows.flatMap(c => c.estimate && c.wuhan ? [routes[c.wuhan.route]] : []))]
+  const payments = seats.filter(s => t.hard_draw[s] != null)
+  const changes = Object.entries({
+    大和: plan.big_hand?.adjustment ?? 0, 开口: plan.opening_adjustment, 够番: plan.fan_adjustment, 赔付: plan.exposure_adjustment, 杠癞: plan.lai_adjustment,
+  }).filter(([, n]) => n !== 0).map(([k, n]) => k + ' ' + signed(n))
+  const sources = (list: Seat[]) => list.map(wind).join('、') || '无'
+  return (
+    <div className="tactics wuhan-plan">
+      <strong>{routes[plan.route]} · 小和番数估算</strong>
+      {compared.length > 1 && <div>已模拟 · {compared.join('、')}</div>}
+      <div>硬自摸{t.six_gap ? '差 ' + t.six_gap + ' 番起和' : '够六番'}，{t.gold_gap ? '距金顶差 ' + t.gold_gap + ' 番' : '够金顶'}</div>
+      {!current.facts?.openings && <div>仍需开口</div>}
+      {plan.pi_left > 0 && <div>还需处理 {plan.pi_left} 张皮子</div>}
+      {plan.lai_left > 1 && <div>仍有 {plan.lai_left} 张癞子，暂不能小和</div>}
+      {seats.map(s => {
+        const change = plan.exposure[s]
+        return change && <div key={s}>若{wind(s)}家硬自摸小和，我的赔付 {change.before} → {change.after} 分</div>
+      })}
+      <details onToggle={(event) => {
+        if (event.currentTarget.open) event.currentTarget.closest('.advice')?.scrollIntoView({ block: 'start' })
+      }}>
+        <summary>逐家番数与初筛评分</summary>
+        <div>自摸（硬 / 软）</div>
+        <div>{payments.map(s => wind(s) + '家 ' + t.hard_draw[s] + ' / ' + t.soft_draw[s]).join('，')}</div>
+        <div>点炮够番 · 硬和 {sources(t.hard_discard_sources)}，软和 {sources(t.soft_discard_sources)}</div>
+        <div>L3 评分 {current.score} → 初筛 {plan.priority}</div>
+        {changes.length > 0 && <div>{changes.join('，')}</div>}
+        <small>假定普通小和，按公开番数和倍率估算，未计承包。能否和牌请看实际听张。</small>
+      </details>
+    </div>
+  )
+}
+
 function Simulation({ search, current, version, seat }: { seat: Seat; version: keyof typeof rolloutNames; search: NonNullable<Evaluation['search']>; current: Candidate }) {
   if (search.fallback) {
     return <p>{search.fallback === 'step_limit' ? '部分模拟尚未终局' : '局面信息不足'}，沿用 L3 建议。</p>
   }
+  if (search.candidates === 1) return <p>履行推金和下雨义务后仅剩一个候选，跳过模拟。</p>
+  const base = search.v3_baseline ? '大和路线初选' : search.l3_baseline ? '武汉策略初选' : 'L3 首选'
   const estimate = current.estimate
   const forecast = estimate?.forecast
   const defense = search.defense
@@ -279,10 +340,12 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
   return (
     <div className="simulation">
       <strong>{search.candidates} 个动作 · {search.complete_samples} 组配对模拟</strong>
-      <div>模拟打法 · {search.personal ? (version === 2 ? '风格估计 v2' : '个人打法 v1') : rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
+      <div>模拟打法 · {search.personal ? personalName(version) : rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
+      {search.v3_baseline ? <div>v3 初选{describe(search.v3_baseline)} · v4 初选{describe(search.baseline)}</div>
+        : search.l3_baseline && <div>L3 {describe(search.l3_baseline)} · 初选{describe(search.baseline)}</div>}
       {review && <div className="stability">
         上限 {review.limit} 组 · 首批 {review.pilot_samples} 组
-        {review.confirmation_samples ? ' · 后批 ' + review.confirmation_samples + ' 组' : '，L3 首选未落后，提前结束。'}
+        {review.confirmation_samples ? ' · 后批 ' + review.confirmation_samples + ' 组' : '，' + base + '未落后，提前结束。'}
         {review.net && <Review check={review.net} goal="净分差" />}
         {review.placement && <Review check={review.placement} goal="名次提升" />}
       </div>}
@@ -312,10 +375,10 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
       {!search.wind && search.leader && search.compared_to && search.ci95 && (
         <small>
           {describe(search.leader)} 相对 {describe(search.compared_to)} 的净分差区间为 {interval(search.ci95)}。
-          {defense?.changed ? '区间仅反映原始模拟，另按攻防风险调整了建议。' : review?.net && review.net.outcome !== 'confirmed' ? '复核后保留 L3 首选。'
+          {defense?.changed ? '区间仅反映原始模拟，另按攻防风险调整了建议。' : review?.net && review.net.outcome !== 'confirmed' ? '复核后保留' + base + '。'
             : search.evidence === 'insufficient'
-            ? (changed ? '优势不明确，保留 L3 首选。' : '尚不能确认稳定优势。')
-            : (changed ? '本次模拟支持调整 L3 首选。' : '模拟与 L3 建议一致。')}
+            ? (changed ? '优势不明确，保留' + base + '。' : '尚不能确认稳定优势。')
+            : (changed ? '本次模拟支持调整' + base + '。' : '模拟与' + base + '一致。')}
         </small>
       )}
     </div>
@@ -325,7 +388,7 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
 export function Advice({ data, code, level }: { data: Analysis; code?: string; level: 2 | 3 | 4 | 5 }) {
   const [preview, show] = useState<Candidate>()
   const advice = level === 5 ? data.advice_l5 : level === 4 ? data.advice_l4 : level === 3 ? data.advice_l3 : data.advice
-  const simulated = !!advice?.search && !advice.search.fallback
+  const simulated = !!advice?.search && advice.search.candidates > 1 && !advice.search.fallback
   const rows = [...(advice?.candidates ?? [])].sort((a, b) => {
     if (level >= 4) {
       const order = b.probability - a.probability
@@ -333,7 +396,7 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
         || (a.estimate?.rank ?? 99) - (b.estimate?.rank ?? 99)
       if (order) return order
     }
-    return (b.score ?? b.probability) - (a.score ?? a.probability)
+    return (b.wuhan?.priority ?? b.score ?? b.probability) - (a.wuhan?.priority ?? a.score ?? a.probability)
   })
   const best = rows[0]
   const selected = code && rows.find(({ action: a }) =>
@@ -352,6 +415,9 @@ export function Advice({ data, code, level }: { data: Analysis; code?: string; l
         </div>
       ) : <h3>当前手牌</h3>}
       {current && current !== best && <div className="preview">对比 · {describe(current.action)}</div>}
+      {current?.wuhan?.big_hand && !advice?.search?.fallback &&
+        <BigHandPlan plan={current.wuhan.big_hand} rows={rows} current={current} />}
+      {current?.wuhan && !advice?.search?.fallback && <WuhanPlan current={current} rows={rows} />}
       {advice?.search && <Simulation seat={advice.seat} search={advice.search} current={current} version={advice.profile.version} />}
       {current?.facts && (
         <small>{current.facts.replacement ? '补牌前' : current.facts.follow_up ? '后续出牌后' : current.action.type === 'pass' ? '过牌后' : '出牌后'}</small>

@@ -223,7 +223,7 @@ pub(super) fn basic_weights(input: &Observation<'_>) -> Result<Vec<usize>> {
 }
 
 pub(super) fn weights(input: &Observation<'_>, defend: bool) -> Result<Vec<usize>> {
-    let mut weights = basic_weights(input)?;
+    let weights = basic_weights(input)?;
     if weights.iter().sum::<usize>() == 1 {
         return Ok(weights);
     }
@@ -234,6 +234,10 @@ pub(super) fn weights(input: &Observation<'_>, defend: bool) -> Result<Vec<usize
         .zip(&weights)
         .map(|(action, &w)| (w > 0).then(|| model.score(action)))
         .collect();
+    Ok(close_choices(weights, scores))
+}
+
+fn close_choices(mut weights: Vec<usize>, scores: Vec<Option<i32>>) -> Vec<usize> {
     let best = *scores.iter().flatten().max().expect("至少一项参与比较");
     // 只在成组价值与风险接近时保留不同打法。
     for (weight, score) in weights.iter_mut().zip(scores) {
@@ -244,7 +248,84 @@ pub(super) fn weights(input: &Observation<'_>, defend: bool) -> Result<Vec<usize
             _ => 0,
         };
     }
-    Ok(weights)
+    weights
+}
+
+// 仅供 L5 v3、v4 本座使用。没有开口或单张杠取舍时沿用原轻量模型。
+fn own_weights(o: &Observation<'_>, style: ai::Style) -> Result<Vec<usize>> {
+    use Action::*;
+    use ai::Style::*;
+    let p = o.position.as_ref();
+    let s = o.seat;
+    let legal = o.legal_actions;
+    let opening = p.phase == Some(Phase::Claim) && p.openings(s) == 0;
+    if legal.contains(&Hu) || (!opening && !legal.iter().any(|a| matches!(a, DanGang { .. }))) {
+        return weights(o, true);
+    }
+    let duty = basic::duties(p, s);
+    if !opening && (duty.push || !duty.rain.is_empty()) {
+        return weights(o, true);
+    }
+    let model = Model::new(o, true)?;
+    let map = model.map;
+    let table = ai::wuhan::Table::new(p);
+    let floor = table.minimum(s);
+    let extra_lai = p
+        .hand
+        .as_ref()
+        .unwrap()
+        .iter()
+        .filter(|&&t| t == map.lai)
+        .count()
+        >= 2;
+    let scores = legal
+        .iter()
+        .map(|a| {
+            let bias = match *a {
+                Chi { .. } | Peng | DianGang => {
+                    let gain = if *a == DianGang { 2 } else { 1 };
+                    let urgency = if model.late {
+                        3
+                    } else if floor + gain < 6 {
+                        -3
+                    } else {
+                        1
+                    };
+                    urgency
+                        + match style {
+                            Aggressive => 2,
+                            Defensive | BigHand => -2,
+                            Balanced => 0,
+                        }
+                }
+                DanGang { tile, replace } => {
+                    let lai = tile == map.lai;
+                    // 普通皮子即使配置为零番，首次单张杠也可能解除闭口罚分。
+                    let after = crate::analysis::after_discard(p, s, a);
+                    let next = ai::wuhan::Table::new(&after);
+                    let reaches = |line| floor < line && next.minimum(s) >= line;
+                    let bonus = if reaches(6) || reaches(10) { 4 } else { 0 };
+                    // 杠掉最后一张癞子会失去搭子弹性。两张以上又不能小和。
+                    let keep = if lai && !extra_lai { 13 } else { 0 };
+                    let mut risk = 0;
+                    for w in s.others().into_iter().filter(|&w| p.openings(w) > 0) {
+                        risk += next.payment(&after, w, s) - table.payment(p, w, s);
+                    }
+                    let divisor = if model.late || style == Defensive {
+                        10
+                    } else {
+                        20
+                    };
+                    // 补牌可继续摸打，临近收尾时不补也可避免再打危险牌。
+                    bonus - keep - (risk / divisor).clamp(-5, 14)
+                        + 3 * i32::from(!replace && model.late)
+                }
+                _ => 0,
+            };
+            Some(model.score(a) + bias)
+        })
+        .collect();
+    Ok(close_choices(vec![1; legal.len()], scores))
 }
 
 pub(super) fn choose(
@@ -253,11 +334,13 @@ pub(super) fn choose(
     seed: &str,
     model: Option<super::Model>,
     personal: Option<super::personal::Weights>,
+    self_style: Option<ai::Style>,
 ) -> Result<Action> {
     let o = Observation::new(input, perception)?;
-    let mut weights = match model {
-        Some(m) => weights(&o, matches!(m, super::Model::Adaptive))?,
-        None => basic_weights(&o)?,
+    let mut weights = match (self_style, model) {
+        (Some(style), _) => own_weights(&o, style)?,
+        (None, Some(m)) => weights(&o, matches!(m, super::Model::Adaptive))?,
+        (None, None) => basic_weights(&o)?,
     };
     let original = weights.iter().sum::<usize>();
     if let Some(profile) = personal {

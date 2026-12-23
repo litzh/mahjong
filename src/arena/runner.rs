@@ -22,6 +22,9 @@ pub(super) struct Moment {
 pub(super) struct Progress {
     pub first_open: Option<Moment>,
     pub first_live_wait: Option<Moment>,
+    pub first_enough: Option<Moment>,
+    pub hard_hu: bool,
+    pub da_hu: bool,
     pub wait_unknown: bool,
     pub discards: usize,
 }
@@ -54,9 +57,21 @@ impl Progress {
             }
         }
         // 自己舍牌或任一家新增公开番数后才可能首次满足门槛。
-        if check && self.first_open.is_some() && self.first_live_wait.is_none() && !game.ended() {
+        if check
+            && self.first_open.is_some()
+            && (self.first_live_wait.is_none() || self.first_enough.is_none())
+            && !game.ended()
+        {
             let p = game.position(Some(seat));
-            if p.hand.as_ref().unwrap().len() + 3 * p.groups(seat).len() == 13 {
+            if self.first_enough.is_none() && ai::wuhan::enough(&p, seat) {
+                self.first_enough = Some(Moment {
+                    rev: game.rev,
+                    discards: self.discards,
+                });
+            }
+            if self.first_live_wait.is_none()
+                && p.hand.as_ref().unwrap().len() + 3 * p.groups(seat).len() == 13
+            {
                 match analysis::live_wait(&p, seat)? {
                     Some(true) => {
                         self.first_live_wait = Some(Moment {
@@ -280,6 +295,12 @@ pub(super) fn play(
     let result = Outcome::read(&outcome, target).map_err(
         |cause| json!({"code":cause["code"],"cause":cause,"rev":game.rev,"record":game.export()}),
     )?;
+    if result.winner == Some(target)
+        && let Some(shape) = &game.winning_shape
+    {
+        progress.da_hu = shape["size"] == "da_hu";
+        progress.hard_hu = shape["hard"] == true;
+    }
     let mut hand = Hand::new(deal.dealer, &result);
     if opening.is_some() {
         hand.observe(&game.position(None));

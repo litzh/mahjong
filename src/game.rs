@@ -31,8 +31,7 @@ pub(crate) struct Game {
     events: Vec<Value>,
     entries: Vec<Value>,
     outcome: Option<Value>,
-    // 只缓存引擎最终选中的和法，供牌桌解释结算，不改变牌谱事件。
-    #[cfg(feature = "web")]
+    // 缓存引擎最终选中的和法，供牌桌和评测统计使用，不改变牌谱事件。
     pub(crate) winning_shape: Option<Value>,
     obligations: Obligations,
     interim_paid: BTreeSet<Seat>,
@@ -162,7 +161,6 @@ impl Game {
             events: vec![],
             entries: vec![],
             outcome: None,
-            #[cfg(feature = "web")]
             winning_shape: None,
             obligations: Obligations::default(),
             interim_paid: BTreeSet::new(),
@@ -563,13 +561,10 @@ impl Game {
             let (t, src) = self.source().unwrap();
             source = Some(src);
             let j = self.hu(w, true).expect("已通过和牌检查");
-            #[cfg(feature = "web")]
-            {
-                self.winning_shape = Some(json!({
-                    "tile":t, "size":j.full["size"], "hard":j.full["hard"],
-                    "patterns":j.full["patterns"], "replacements":j.full["replacements"],
-                }));
-            }
+            self.winning_shape = Some(json!({
+                "tile":t, "size":j.full["size"], "hard":j.full["hard"],
+                "patterns":j.full["patterns"], "replacements":j.full["replacements"],
+            }));
             let entry = j.full["settlement"].clone();
             debug_assert!(entry.is_object());
             if entry["jin_ding"] == true {

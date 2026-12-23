@@ -168,7 +168,7 @@ export function seatStrategy(t: Table, s: Seat) {
   if (p.type === 'human') return '我'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
   const style = p.style && p.style !== 'balanced' ? ' · ' + styleNames[p.style] : ''
-  return policyName[seatPolicy(p)] + style + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.level === 5 || p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + (p.level === 5 ? (p.version === 2 ? '风格估计 v2' : '个人打法 v1') : rolloutNames[p.version]) : '')
+  return policyName[seatPolicy(p)] + style + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.level === 5 || p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + (p.level === 5 ? personalName(p.version) : rolloutNames[p.version]) : '')
 }
 export type Judgment = {
   can_hu: boolean | null
@@ -200,7 +200,43 @@ export type Progress = {
     }
   }
 }
+export const personalName = (v: number) => v === 4 ? '大和路线 v4' : v === 3 ? '武汉策略 v3' : v === 2 ? '风格估计 v2' : '个人打法 v1'
+export const routes = {
+  draw_pi: '投皮补牌', stop_pi: '投皮不补', hold_pi: '扣皮',
+  draw_lai: '杠癞补牌', stop_lai: '打癞不补', hold_lai: '留癞',
+  open: '首次开口', claim: '继续吃碰杠', pass: '过牌', kong: '杠牌', discard: '舍牌',
+}
+export const bigNames = {
+  peng_peng_hu: '碰碰和', qing_wan: '万子清一色', qing_bing: '筒子清一色', qing_tiao: '条子清一色',
+  jiang_yi_se: '将一色', feng_yi_se: '风一色',
+}
+export type BigHand = {
+  paths: { pattern: keyof typeof bigNames; shanten: number; unseen: number; live: number | null; value: number }[]
+  lost: (keyof typeof bigNames)[]
+  guard: 'duty' | 'liability' | 'live_wait' | 'danger' | null
+  adjustment: number
+}
 export type Candidate = {
+  wuhan?: {
+    big_hand?: BigHand
+    route: keyof typeof routes
+    priority: number
+    pi_left: number
+    lai_left: number
+    thresholds: {
+      hard_draw: Partial<BySeat<number>>
+      soft_draw: Partial<BySeat<number>>
+      hard_discard_sources: Seat[]
+      soft_discard_sources: Seat[]
+      six_gap: number
+      gold_gap: number
+    }
+    exposure: Partial<BySeat<{ before: number; after: number }>>
+    opening_adjustment: number
+    fan_adjustment: number
+    exposure_adjustment: number
+    lai_adjustment: number
+  }
   action: Action
   probability: number
   score: number | null
@@ -270,6 +306,8 @@ export type Evaluation = {
       jiang_yi_se: boolean
       feng_yi_se: boolean
     }>>
+    v3_baseline?: Action
+    l3_baseline?: Action
     baseline: Action
     leader: Action | null
     compared_to: Action | null

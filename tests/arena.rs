@@ -83,6 +83,7 @@ fn wind_pairs_carry_scores_dealer_and_gold_until_sixteen_transfers() {
     let sixths = |p: &Value| p["num"].as_i64().unwrap() * (6 / p["den"].as_i64().unwrap());
     let mut repeats = 0;
     let mut gold_seen = false;
+    let (mut enough, mut hard, mut big) = (0, 0, 0);
     for (first, group) in report["seeds"].as_array().unwrap().iter().enumerate() {
         for pair in group["pairs"].as_array().unwrap() {
             let side = &pair["candidate"];
@@ -92,6 +93,17 @@ fn wind_pairs_carry_scores_dealer_and_gold_until_sixteen_transfers() {
             let mut turns = 0;
             let mut previous = Value::Null;
             for r in side["rounds"].as_array().unwrap() {
+                let progress = &r["progress"];
+                if let Some(rev) = progress["first_enough"]["rev"].as_u64() {
+                    assert!(rev >= progress["first_open"]["rev"].as_u64().unwrap());
+                    enough += 1;
+                }
+                hard += usize::from(progress["hard_hu"] == true);
+                big += usize::from(progress["da_hu"] == true);
+                if r["winner"] != pair["target"] {
+                    assert_eq!(progress["hard_hu"], false);
+                    assert_eq!(progress["da_hu"], false);
+                }
                 let dealer = seats[(first + turns) % 4];
                 assert!(turns < 16);
                 assert_eq!(r["deal"]["dealer"], dealer);
@@ -127,7 +139,13 @@ fn wind_pairs_carry_scores_dealer_and_gold_until_sixteen_transfers() {
             }
         }
     }
-    assert!(gold_seen && repeats > 0);
+    assert!(gold_seen && repeats > 0 && enough > 0);
+    assert_eq!(s["candidate"]["attack"]["da_hu"]["count"], big);
+    assert_eq!(s["candidate"]["attack"]["hard_hu"]["count"], hard);
+    assert_eq!(
+        s["candidate"]["progress"]["first_enough"]["reached"]["count"],
+        enough
+    );
     assert_eq!(s["candidate"]["wind"]["repeats"], repeats);
     assert_eq!(s["games"], 16 * 16 + 2 * repeats);
 }

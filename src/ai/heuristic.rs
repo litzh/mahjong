@@ -436,6 +436,26 @@ impl<'a> Search<'a> {
     }
 }
 
+// 与启发式的比较时点一致，补牌前停止，吃碰按该候选已选择的后续动作展开。
+pub(super) fn projected(p: &Position, s: Seat, c: &Candidate) -> Result<Position> {
+    match c.action {
+        Action::Pass => Ok(p.clone()),
+        Action::Discard { .. } | Action::DanGang { .. } => {
+            Ok(analysis::after_discard(p, s, &c.action))
+        }
+        _ => {
+            let after = Search::meld(p, s, &c.action)?;
+            Ok(match c.facts.as_ref().and_then(|f| f.follow_up.as_ref()) {
+                Some(a @ (Action::Discard { .. } | Action::DanGang { .. })) => {
+                    analysis::after_discard(&after, s, a)
+                }
+                Some(kong) => Search::meld(&after, s, kong)?,
+                None => after,
+            })
+        }
+    }
+}
+
 fn follow_ups(p: &Position, s: Seat, can_replace: bool) -> Vec<Action> {
     game::legal_actions(
         p,

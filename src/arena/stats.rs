@@ -72,17 +72,13 @@ fn arm(groups: &[Group], select: fn(&super::Pair) -> &Arm) -> Value {
         }
         json!({"games":games,"total_net":Points(total),"mean_net":mean(total,games)})
     };
-    let progress = |live: bool| {
+    let progress = |select: fn(&super::runner::Progress) -> Option<Moment>, live: bool| {
         let mut reached = Vec::<Moment>::new();
         let mut unknown = 0;
         for &(_, _, r) in &rows {
             if live && r.progress.wait_unknown {
                 unknown += 1
-            } else if let Some(m) = if live {
-                r.progress.first_live_wait
-            } else {
-                r.progress.first_open
-            } {
+            } else if let Some(m) = select(&r.progress) {
                 reached.push(m)
             }
         }
@@ -147,7 +143,11 @@ fn arm(groups: &[Group], select: fn(&super::Pair) -> &Arm) -> Value {
             "mean_net":mean(rows.iter().map(|(_,_,r)|r.result.net.0).sum(),matches),
             "repeats":n-matches*crate::competition::WIND,"lian_jin":lian,"fan_jin":fan});
     }
-    result["progress"] = json!({"first_open":progress(false),"first_live_wait":progress(true)});
+    result["progress"] = json!({"first_open":progress(|p| p.first_open,false),
+        "first_live_wait":progress(|p| p.first_live_wait,true),
+        "first_enough":progress(|p| p.first_enough,false)});
+    result["attack"]["da_hu"] = count(rows.iter().filter(|(_, _, r)| r.progress.da_hu).count());
+    result["attack"]["hard_hu"] = count(rows.iter().filter(|(_, _, r)| r.progress.hard_hu).count());
     result
 }
 

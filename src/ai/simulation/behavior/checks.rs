@@ -440,3 +440,36 @@ fn fit_policy(rows: &[[f64; 3]]) -> [usize; 3] {
     }
     best.1
 }
+
+#[test]
+fn wuhan_rollouts_treat_a_second_lai_differently_and_keep_forced_wins() {
+    let mut p = turn();
+    let tile = p.mapping().unwrap().lai;
+    let hand = p.hand.as_mut().unwrap();
+    hand[0] = tile;
+    let actions = [
+        Action::Discard { tile: Tile(27) },
+        Action::DanGang {
+            tile,
+            replace: true,
+        },
+    ];
+    let own = |p: &Position, legal_actions: &[Action]| {
+        let input = DecisionInput {
+            seat: Seat::A,
+            rev: 2,
+            position: p,
+            legal_actions,
+        };
+        own_weights(
+            &Observation::new(&input, Perception::FULL).unwrap(),
+            ai::Style::Balanced,
+        )
+        .unwrap()
+    };
+    assert_eq!(own(&p, &actions), [6, 0]);
+    p.hand.as_mut().unwrap()[1] = tile;
+    assert_eq!(own(&p, &actions), [0, 6]);
+    assert_eq!(weigh(&p, &actions, Perception::FULL), [1, 0]);
+    assert_eq!(own(&p, &[Action::Hu, actions[1].clone()]), [1, 0]);
+}

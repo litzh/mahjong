@@ -6,12 +6,14 @@ const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '
 const fmt = n => n == null ? '—' : n.toFixed(2)
 const signed = n => n > 0 ? '+' + fmt(n) : fmt(n)
 const points = q => q.num / q.den
+const effect = ({ mean_delta, ci95 }, scale = 1) =>
+  signed(mean_delta * scale) + (ci95 ? ' [' + ci95.map(x => signed(x * scale)).join(', ') + ']' : '')
 const rate = stat => `${stat.count}（${(stat.rate * 100).toFixed(1)}%）`
 const arms = ['candidate', 'baseline']
 
 const styleName = p => ({ balanced: '均衡', aggressive: '进攻', defensive: '防守', big_hand: '做大牌' })[p.style] ?? '均衡'
 const styleLabel = p => p.style && p.style !== 'balanced' ? ' · ' + styleName(p) : ''
-const modelName = p => p.version === 2 ? '风格估计' : '个人打法'
+const modelName = p => ({ 1: '个人打法', 2: '风格估计', 3: '武汉策略', 4: '大和路线' })[p.version] ?? ''
 function profile(p, known = false) {
   const count = { none: '忽略弃牌', recent: '近期弃牌', approximate: '近似计牌', exact: '准确计牌' }
   const memory = p.perception ? count[p.perception.discard_count] : '完整感知'
@@ -196,6 +198,30 @@ function historyLabel(config) {
     : config.baseline_without_personal_history ? '（仅保留水平估计历史）' : ''
 }
 
+// 只按第一次不同的动作分组。牌谱可能已分叉，无法据此归因于一次选择。
+function wuhanDifferences(seeds, wind) {
+  const name = a => a.type === 'dan_gang' ? (a.replace ? '单张杠补牌' : '单张杠不补')
+    : ({ discard: '舍牌', pass: '过', chi: '吃', peng: '碰', an_gang: '暗杠', dian_gang: '点杠', jia_gang: '加杠', hu: '和' })[a.type] ?? a.type
+  const groups = new Map()
+  for (const { pairs } of seeds) {
+    for (const { first_difference: f, delta, target } of pairs) {
+      if (!f || f.seat !== target) continue
+      const from = name(f.baseline), to = name(f.candidate)
+      const key = from + '/' + to
+      const row = groups.get(key) ?? { from, to, count: 0, sum: 0 }
+      row.count++
+      row.sum += points(delta)
+      groups.set(key, row)
+    }
+  }
+  if (!groups.size) return ''
+  const rows = [...groups.values()].sort((a, b) => b.count - a.count)
+  return '<details><summary>按首次分歧查看得分</summary>' +
+    '<p>只列目标位出现分歧的配对。同类动作也可能选择了不同的牌。分差包含后续所有选择，无法单独归因于第一步。单张杠包括皮子和癞子。</p>' +
+    table(['基线动作', '候选动作', '配对数', wind ? '每风分差' : '每副分差', '合计分差'],
+      rows.map(r => [r.from, r.to, r.count, signed(r.sum / r.count), signed(r.sum)])) + '</details>'
+}
+
 function results(r) {
   const { summary: s, config, seeds } = r
   const { paired: p, quality: q } = s
@@ -211,6 +237,15 @@ function results(r) {
       t ? fmt(t.median_us) + ' / ' + fmt(t.p95_us) : '—',
     ]
   })
+  const wuhan = s.candidate.progress.first_enough && arms.some(k => config[k].level === 5 && config[k].version >= 3)
+    ? '<h3>武汉策略 · 按副统计</h3>' + table(
+      ['目标位', '开口', '开口且够番', '首次够番前出牌数', '大和', '硬和', '金顶和牌', '每次点炮赔付', '承包总赔付'],
+      arms.map((arm, i) => {
+        const { progress: g, attack: a, defense: d } = s[arm]
+        return [i ? '基线' : '候选', rate(g.first_open.reached), rate(g.first_enough.reached), fmt(g.first_enough.mean_discards),
+          rate(a.da_hu), rate(a.hard_hu), rate(a.jin_ding), fmt(d.dian_pao.mean_loss), fmt(points(d.cheng_bao.total_loss))]
+      })) + '<p>够番按已开口且普通硬自摸小和对三家均满六番计算，仍需满足牌形等规则。出牌数只统计达到门槛的牌局。大和、硬和和金顶可重叠。点炮与承包赔付可能重叠。</p>'
+    : ''
   const wind = config.match_mode === 'one_wind'
   const personal = arms.flatMap((arm, i) => {
     const v = s[arm].stability
@@ -242,6 +277,8 @@ function results(r) {
     ${wind ? placementBreakdown(r) : ''}
     ${table(['目标位', '净分 / 副', '庄家', '闲家', '和牌', '点炮', '有效听牌', '行牌中位 / P95 (μs)'], metrics)}
     <p>已核对 ${escape(q.verified_replays)} 份回放，共 ${escape(q.decisions)} 次决策。模拟 ${escape(q.simulations)} 条分支，回退 ${escape(q.fallbacks)} 次。非法动作 ${escape(q.illegal_actions)} 次，未完成 ${escape(q.unfinished)} 副，回放差异 ${escape(q.replay_mismatches)} 副。</p>
+    ${wuhan}
+    ${wuhan ? wuhanDifferences(seeds, wind) : ''}
     ${example(r)}
     ${wind ? `<details><summary>逐场查看名次与首次分歧</summary>${table(['种子', '目标', '候选名次', '基线名次', '名次提升', '净分差', '候选 / 基线副数', '分歧前版本'], rankRows)}</details>` : ''}
     <details><summary>按种子和座位查看净分差</summary>${table(['种子', '庄家', '平均', 'A', 'B', 'C', 'D'], rows)}</details>`
@@ -307,7 +344,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       (c.baseline.level === 5 || (c.baseline.level === 4 && c.baseline.version === 9)) &&
       JSON.stringify(c.candidate.perception) === JSON.stringify(c.baseline.perception) &&
       JSON.stringify(c.candidate.budget) === JSON.stringify(c.baseline.budget)) {
-    personal.push({ c, s })
+    personal.push({ c, s, first: c.candidate.version === 4 && !s.candidate.wind ? firstDiscard(response.result) : null })
   }
   if (c.candidate.version === 9 && [4, 8].includes(c.baseline.version) && s.paired.ci95 &&
       JSON.stringify({ ...c.candidate, version: c.baseline.version }) === JSON.stringify(c.baseline)) {
@@ -364,6 +401,19 @@ if (personal.length) {
       }
     }
   }
+  const routes = personal.filter(({ c, s, first }) => first && c.baseline.level === 5 && c.baseline.version === 3 &&
+    s.paired.dian_pao_reduction && s.paired.dian_pao_saved)
+  if (routes.length) {
+    console.log('<h3>大和路线 v4 对比武汉策略 v3</h3><p>单副对照按 v3 → v4 排列。点炮率降幅和每副少赔取全组的 v3 减 v4，方括号内为 95% 区间。最后三列只统计第一次分歧为两张不同普通舍牌的配对，分别记录该张点炮和此后本人再出牌点炮。</p>')
+    console.log(table(['首种子', '分歧 / 配对', '大和', '点炮', '点炮率降幅（百分点）', '每副少赔（分）', '不同舍牌', '本张点炮', '后续点炮'],
+      routes.map(({ c, s, first: [n, before, after, later, next] }) => [
+        c.wall_seeds[0], s.quality.diverging_pairs + ' / ' + s.pairs,
+        s.baseline.attack.da_hu.count + ' → ' + s.candidate.attack.da_hu.count,
+        s.baseline.defense.dian_pao.count + ' → ' + s.candidate.defense.dian_pao.count,
+        effect(s.paired.dian_pao_reduction, 100), effect(s.paired.dian_pao_saved),
+        n, before + ' → ' + after, later + ' → ' + next,
+      ])))
+  }
   console.log('</article>')
 }
 if (defense.length) {
@@ -374,8 +424,6 @@ if (defense.length) {
   }
   const hands = defense.filter(({ s }) => s.paired.dian_pao_reduction && s.paired.dian_pao_saved)
   if (hands.length) {
-    const effect = ({ mean_delta, ci95 }, scale = 1) =>
-      signed(mean_delta * scale) + (ci95 ? ' [' + ci95.map(x => signed(x * scale)).join(', ') + ']' : '')
     const rows = hands.map(({ c, s }) => {
       const a = s.candidate, b = s.baseline
       const stats = key => [b, a].map(x => rate(key(x))).join(' → ')

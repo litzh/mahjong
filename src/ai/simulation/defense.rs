@@ -183,9 +183,9 @@ pub(super) struct Forecast {
 }
 
 #[derive(Clone, Copy)]
-struct Prior {
-    probability: f64,
-    loss: f64,
+pub(in crate::ai) struct Prior {
+    pub(in crate::ai) probability: f64,
+    pub(in crate::ai) loss: f64,
     continuation: f64,
 }
 
@@ -274,12 +274,23 @@ pub(super) struct Plan {
     pub(super) alternative: Option<usize>,
 }
 
+// v4 初筛与攻防复核共用一次预测。其他版本仍在需要复核时才计算。
+pub(super) fn priors(
+    input: &Observation<'_>,
+    rows: &[Candidate],
+    mixes: &Seats<Mix>,
+) -> crate::Result<Vec<Option<Prior>>> {
+    let table = Table::new(input)?;
+    Ok(rows.iter().map(|c| table.predict(c, mixes)).collect())
+}
+
 impl Plan {
     pub(super) fn prepare(
         input: &Observation<'_>,
         rows: &[Candidate],
         shortlist: &mut [usize],
         mixes: &Seats<Mix>,
+        existing: Option<Vec<Option<Prior>>>,
     ) -> crate::Result<Option<Self>> {
         let first = shortlist[0];
         if !matches!(rows[first].action, Action::Discard { .. })
@@ -291,8 +302,10 @@ impl Plan {
         {
             return Ok(None);
         }
-        let table = Table::new(input)?;
-        let priors: Vec<_> = rows.iter().map(|c| table.predict(c, mixes)).collect();
+        let priors = match existing {
+            Some(priors) => priors,
+            None => priors(input, rows, mixes)?,
+        };
         let base = priors[first].unwrap();
         let reference = &rows[first];
         let attack = reference.facts.as_ref().unwrap();
@@ -302,6 +315,16 @@ impl Plan {
             let Some(p) = priors[i] else { continue };
             let f = c.facts.as_ref().unwrap();
             let gap = reference.score.unwrap() - c.score.unwrap();
+            // v4 可能为保留大和路线改选。不能把原 L3 分差当成负的防守成本。
+            let gap = if reference
+                .wuhan
+                .as_ref()
+                .is_some_and(|p| p.big_hand.is_some())
+            {
+                gap.max(0.)
+            } else {
+                gap
+            };
             // 不退向听，不拆活听，不引入新的漏推、漏雨、喂清或全求人责任。
             if f.shanten > attack.shanten
                 || f.live_waits.unwrap_or(0) < attack.live_waits.unwrap_or(0)

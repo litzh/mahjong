@@ -622,6 +622,14 @@ fn rain_strategy_keeps_deal_in_probability_separate_from_payment() {
             version: 2,
             ..Profile::new(Strategy::Personalized)
         },
+        Profile {
+            version: 3,
+            ..Profile::new(Strategy::Personalized)
+        },
+        Profile {
+            version: 4,
+            ..Profile::new(Strategy::Personalized)
+        },
     ] {
         let result = g.evaluate(D, bot, "9150", None).unwrap();
         let c = result
@@ -784,4 +792,31 @@ fn compare_rain_decisions() {
         net.map(|units| units as f64 / 6. / n)
     );
     assert_eq!(missed[1], 0);
+}
+
+#[test]
+fn wuhan_shortlist_does_not_reserve_a_slot_for_withholding_required_pi() {
+    let g = scenario::fixture(&example("M16", 4)["start"]);
+    for version in [3, 4] {
+        let profile = ai::Profile {
+            version,
+            ..ai::Profile::new(ai::Strategy::Personalized)
+        };
+        let r = g.evaluate(B, profile, "39", None).unwrap();
+        assert!(r.search.as_ref().unwrap().fallback.is_none());
+        let mut risk = false;
+        for c in r.candidates {
+            if c.reasons.contains(&ai::Reason::RetainPiRisk) {
+                risk = true;
+                assert!(c.estimate.is_none());
+                assert_eq!(c.probability, 0.);
+            }
+            if c.probability > 0. {
+                assert!(
+                    matches!(c.action,Action::DanGang {tile,..} if tile==parse(&json!("3b")).unwrap())
+                );
+            }
+        }
+        assert!(risk);
+    }
 }

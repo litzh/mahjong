@@ -237,6 +237,14 @@ fn hidden_deals_and_replay_identifiers_cannot_affect_estimates() {
         q["params"]["game_id"] = json!(name);
         q["id"] = json!(name);
         let initial = ok(&mut e, q.clone());
+        let mut local = q.clone();
+        local["params"]["profile"] = json!({"level":5,"version":3,"budget":{"samples":4}});
+        let mut routes = local.clone();
+        routes["params"]["profile"]["version"] = json!(4);
+        let routes_turn = ok(&mut e, routes);
+        assert!(routes_turn["evaluation"]["search"]["v3_baseline"].is_object());
+        let wuhan_turn = ok(&mut e, local);
+        assert!(wuhan_turn["evaluation"]["search"]["l3_baseline"].is_object());
         let mut act = request(include_str!("../examples/ai.jsonl"), "s3");
         act["params"]["game_id"] = json!(name);
         ok(&mut e, act);
@@ -251,7 +259,9 @@ fn hidden_deals_and_replay_identifiers_cannot_affect_estimates() {
         q["params"]["profile"]["version"] = json!(5);
         let estimated = ok(&mut e, q.clone());
         q["params"]["profile"]["version"] = json!(6);
-        let calibrated = ok(&mut e, q);
+        let calibrated = ok(&mut e, q.clone());
+        q["params"]["profile"] = json!({"level":5,"version":3,"budget":{"samples":4}});
+        let wuhan_claim = ok(&mut e, q);
         assert_eq!(estimated["evaluation"]["search"]["wind"]["remaining"], 1);
         assert_eq!(tournament["evaluation"]["search"]["wind"]["remaining"], 1);
         assert_eq!(
@@ -269,7 +279,16 @@ fn hidden_deals_and_replay_identifiers_cannot_affect_estimates() {
         ] {
             assert!(!result.to_string().contains(&format!("\"{hidden}\":")));
         }
-        results.push((initial, result, tournament, estimated, calibrated));
+        results.push((
+            initial,
+            result,
+            tournament,
+            estimated,
+            calibrated,
+            wuhan_turn,
+            wuhan_claim,
+            routes_turn,
+        ));
         // A 和 B 都需要相同的本人手牌。只更换 C 的一张和未摸牌。
         wall.swap(8, 54);
         wall[54..].reverse();
@@ -1239,5 +1258,374 @@ fn styles_follow_the_seat_and_are_suppressed_when_random_or_forgotten() {
         let mut base = q.clone();
         base["params"]["profile"]["version"] = json!(1);
         assert_eq!(limited["search"], ok(&mut e, base)["search"]);
+    }
+}
+
+fn wuhan(id: &str) -> Value {
+    request(include_str!("../examples/l5-wuhan.jsonl"), id)
+}
+
+#[test]
+fn wuhan_reserves_distinct_pi_plans_and_keeps_the_original_fallback() {
+    let mut e = Engine::study();
+    let v2 = ok(&mut e, wuhan("pi-v2"));
+    let mut q = wuhan("pi-v3");
+    let v3 = ok(&mut e, q.clone());
+    let estimates = |r: &Value| {
+        r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c.get("estimate").is_some())
+            .map(|c| c["wuhan"]["route"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(estimates(&v2), vec![Value::Null; 3]);
+    assert_eq!(estimates(&v3), vec!["stop_pi", "draw_pi", "hold_pi"]);
+    let s = &v3["search"];
+    assert_eq!(s["complete_samples"], 8);
+    assert_eq!(s["simulations"], 24);
+    assert_eq!(s["l3_baseline"], v2["search"]["baseline"]);
+    assert_eq!(s["personal"], v2["search"]["personal"]);
+    assert_eq!(
+        selected(&v3),
+        &json!({"type":"dan_gang","tile":"6b","replace":true})
+    );
+    assert_eq!(ok(&mut e, q.clone()), v3);
+
+    q["params"]["profile"]["budget"] = json!({"candidates":2,"samples":4});
+    assert_eq!(
+        estimates(&ok(&mut e, q.clone())),
+        vec!["draw_pi", "hold_pi"]
+    );
+    q["params"]["profile"]["budget"]["max_steps"] = json!(1);
+    let short = ok(&mut e, q);
+    assert_eq!(short["search"]["fallback"], "step_limit");
+    assert_eq!(selected(&short), &s["l3_baseline"]);
+    assert!(estimates(&short).is_empty());
+}
+
+#[test]
+fn wuhan_lai_opening_and_kong_projections_preserve_adjudication() {
+    let mut e = Engine::study();
+    for (id, n) in [("lai-1", 1), ("lai-2", 2)] {
+        let r = ok(&mut e, wuhan(id));
+        let rows = r["candidates"].as_array().unwrap();
+        let draw = rows
+            .iter()
+            .find(|c| c["wuhan"]["route"] == "draw_lai")
+            .unwrap();
+        // 杠最后一张会退一向听，不挤掉普通舍牌。双癞时保留杠和留两条路线。
+        assert_eq!(draw.get("estimate").is_some(), n == 2);
+        if n == 1 {
+            let mut q = wuhan(id);
+            q["params"]["profile"]["version"] = json!(2);
+            let previous = ok(&mut e, q);
+            for (c, old) in rows.iter().zip(previous["candidates"].as_array().unwrap()) {
+                assert_eq!(c["estimate"], old["estimate"]);
+            }
+        }
+        assert!(
+            rows.iter()
+                .any(|c| c["wuhan"]["route"] == "hold_lai" && c.get("estimate").is_some())
+        );
+        assert_eq!(draw["wuhan"]["lai_left"], n - 1);
+        assert_eq!(draw["facts"]["fixed_fan"], 2);
+        assert_eq!(
+            draw["wuhan"]["lai_adjustment"],
+            if n == 1 { -12 } else { 14 }
+        );
+        assert_eq!(
+            selected(&r)["type"],
+            if n == 1 { "discard" } else { "dan_gang" }
+        );
+    }
+    let r = ok(&mut e, wuhan("open-kong"));
+    assert_eq!(r["search"]["complete_samples"], 8);
+    let rows = r["candidates"].as_array().unwrap();
+    assert_eq!(rows[0]["wuhan"]["route"], "pass");
+    assert!(rows[0].get("estimate").is_some());
+    for c in &rows[1..] {
+        assert_eq!(c["wuhan"]["route"], "open");
+        assert_eq!(c["facts"]["follow_up"]["type"], "an_gang");
+        assert_eq!(c["facts"]["fixed_fan"], 3);
+        assert_eq!(
+            c["wuhan"]["thresholds"]["hard_draw"],
+            json!({"B":6,"C":6,"D":6})
+        );
+        assert_eq!(c["wuhan"]["thresholds"]["six_gap"], 0);
+        assert_eq!(c["wuhan"]["thresholds"]["gold_gap"], 4);
+        assert!(c["wuhan"]["fan_adjustment"].as_i64().unwrap() > 0);
+    }
+}
+
+#[test]
+fn wuhan_respects_zero_pi_fan_red_and_limited_memory() {
+    let mut e = Engine::study();
+    let mut q = wuhan("pi-v3");
+    q["params"]["position"]["rules"]["pi_fan"] = json!(0);
+    q["params"]["profile"]["perception"] = json!({"level":0});
+    let r = ok(&mut e, q);
+    assert!(r["search"]["fallback"].is_null());
+    assert!(
+        r["search"]["personal"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|x| x.get("style").is_none())
+    );
+    for c in r["candidates"].as_array().unwrap() {
+        let red = c["action"]["tile"] == "5z";
+        assert_eq!(
+            c["wuhan"]["thresholds"]["hard_draw"]["B"],
+            if red { 4 } else { 3 }
+        );
+        assert_eq!(
+            c["wuhan"]["thresholds"]["soft_draw"]["B"],
+            if red { 3 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn wuhan_reports_conditional_exposure_separately_from_actual_rollout_net() {
+    let mut e = Engine::study();
+    for (id, zero_fan, expected) in [
+        ("pi-assist", false, json!({"before":0,"after":10})),
+        ("pi-closed", false, json!({"before":80,"after":60})),
+        ("pi-closed", true, json!({"before":80,"after":40})),
+    ] {
+        let mut q = wuhan(id);
+        if zero_fan {
+            q["params"]["position"]["rules"] = json!({"pi_fan":0});
+        }
+        let result = ok(&mut e, q);
+        let mut compared = 0;
+        for c in result["candidates"].as_array().unwrap() {
+            let plan = &c["wuhan"];
+            let changes = plan["exposure"].as_object().unwrap();
+            if c["action"]["type"] == "dan_gang" {
+                assert_eq!(changes["B"], expected);
+                assert_eq!(changes.len(), 1);
+                compared += 1;
+            } else {
+                assert!(changes.is_empty());
+            }
+            let adjustments = [
+                "fan_adjustment",
+                "opening_adjustment",
+                "exposure_adjustment",
+                "lai_adjustment",
+            ]
+            .into_iter()
+            .map(|k| plan[k].as_i64().unwrap())
+            .sum::<i64>();
+            assert_eq!(
+                plan["priority"],
+                c["score"].as_f64().unwrap() as i64 + adjustments
+            );
+        }
+        assert_eq!(compared, 2);
+    }
+}
+
+#[test]
+fn wuhan_can_open_a_closed_dead_wait_but_steps_exhausted_restore_l3() {
+    let mut e = Engine::study();
+    let old = ok(&mut e, wuhan("open-v2"));
+    let mut q = wuhan("open-v3");
+    let r = ok(&mut e, q.clone());
+    assert_eq!(selected(&old)["type"], "pass");
+    assert_eq!(r["search"]["l3_baseline"], old["search"]["baseline"]);
+    assert_eq!(r["search"]["baseline"]["type"], "peng");
+    assert_eq!(selected(&r)["type"], "peng");
+    let rows = r["candidates"].as_array().unwrap();
+    let pass = rows.iter().find(|c| c["action"]["type"] == "pass").unwrap();
+    assert_eq!(pass["facts"]["shanten"], 0);
+    assert_eq!(pass["facts"]["live_waits"], 0);
+    let open = rows.iter().find(|c| c["action"]["type"] == "peng").unwrap();
+    assert_eq!(open["facts"]["shanten"], 1);
+    assert_eq!(open["wuhan"]["thresholds"]["six_gap"], 0);
+    assert!(open["wuhan"]["opening_adjustment"].as_i64().unwrap() > 0);
+    assert!(
+        open["wuhan"]["priority"].as_i64().unwrap() > pass["wuhan"]["priority"].as_i64().unwrap()
+    );
+    q["params"]["profile"]["budget"]["max_steps"] = json!(1);
+    let capped = ok(&mut e, q);
+    assert_eq!(capped["search"]["fallback"], "step_limit");
+    assert_eq!(selected(&capped), &r["search"]["l3_baseline"]);
+}
+
+fn route_example(id: &str) -> Value {
+    request(include_str!("../examples/l5-routes.jsonl"), id)
+}
+
+#[test]
+fn v4_preserves_nearby_big_hands_without_changing_actions_or_v3() {
+    let mut e = Engine::study();
+    for (case, claim, pattern) in [
+        ("peng", "chi", "peng_peng_hu"),
+        ("qing", "peng", "qing_wan"),
+        ("jiang", "chi", "jiang_yi_se"),
+    ] {
+        let old = ok(&mut e, route_example(&format!("{case}-v3")));
+        let mut q = route_example(&format!("{case}-v4"));
+        let new = ok(&mut e, q.clone());
+        assert_eq!(selected(&old)["type"], claim);
+        assert_eq!(selected(&new)["type"], "pass");
+        assert_eq!(new["search"]["v3_baseline"], old["search"]["baseline"]);
+        assert_eq!(new["search"]["complete_samples"], 8);
+        assert_eq!(new["search"]["simulations"], 16);
+        assert_eq!(new["search"]["personal"], old["search"]["personal"]);
+        let pair = new["candidates"].as_array().unwrap();
+        for (a, b) in pair.iter().zip(old["candidates"].as_array().unwrap()) {
+            for key in ["action", "score", "facts", "terms"] {
+                assert_eq!(a[key], b[key]);
+            }
+            assert!(b["wuhan"].get("big_hand").is_none());
+            assert!(a["estimate"].is_object());
+        }
+        let pass = &pair[0]["wuhan"]["big_hand"];
+        assert_eq!(pass["paths"][0]["pattern"], pattern);
+        assert!(pass["adjustment"].as_i64().unwrap() > 0);
+        assert_eq!(pair[1]["wuhan"]["big_hand"]["lost"], json!([pattern]));
+        q["params"]["profile"]["budget"] = json!({"max_steps":1});
+        let short = ok(&mut e, q);
+        assert_eq!(short["search"]["fallback"], "step_limit");
+        assert_eq!(selected(&short), &new["search"]["l3_baseline"]);
+    }
+}
+
+#[test]
+fn v4_counts_only_discards_in_the_players_memory() {
+    let mut e = Engine::study();
+    let mut evaluate = |level: u8, tiles: Value| {
+        let mut q = route_example("discard-v4");
+        q["params"]["profile"]["perception"] = json!({"level": level});
+        q["params"]["position"]["rivers"]["C"] = tiles;
+        q["params"]["position"]["wall_left"] = json!(80);
+        ok(&mut e, q)
+    };
+    let unseen = |r: &Value| {
+        let c = r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["action"]["tile"] == "3t")
+            .unwrap();
+        c["wuhan"]["big_hand"]["paths"][0]["unseen"]
+            .as_u64()
+            .unwrap()
+    };
+    let forgotten = evaluate(0, json!(["1w", "4w"]));
+    assert_eq!(forgotten, evaluate(0, json!(["2z", "3z"])));
+    assert_eq!(unseen(&forgotten), 18);
+    assert_eq!(unseen(&evaluate(4, json!(["1w", "4w"]))), 16);
+    assert_eq!(unseen(&evaluate(4, json!(["2z", "3z"]))), 18);
+}
+
+#[test]
+fn v4_counts_distinct_route_outs_and_confirms_real_winning_sources() {
+    let mut e = Engine::study();
+    let old = ok(&mut e, route_example("discard-v3"));
+    let new = ok(&mut e, route_example("discard-v4"));
+    assert_eq!(selected(&old)["tile"], "5w");
+    assert_eq!(selected(&new)["tile"], "3t");
+    let keep = new["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["probability"] == 1.)
+        .unwrap();
+    let path = &keep["wuhan"]["big_hand"]["paths"][0];
+    assert_eq!(path["pattern"], "qing_wan");
+    assert_eq!(path["shanten"], 1);
+    assert_eq!(path["unseen"], 18);
+    assert!(path["live"].is_null());
+    let wait = ok(&mut e, route_example("wait-v4"));
+    let rows = wait["candidates"].as_array().unwrap();
+    let pass = &rows[0]["wuhan"]["big_hand"]["paths"][0];
+    assert_eq!(pass["unseen"], 8);
+    assert_eq!(pass["live"], 0);
+    assert_eq!(pass["value"], 0);
+    assert_eq!(rows[0]["wuhan"]["big_hand"]["guard"], "live_wait");
+    let path = &rows[1]["wuhan"]["big_hand"]["paths"][0];
+    assert_eq!(path["unseen"], 7);
+    assert_eq!(path["live"], 7);
+    let mut live = 0;
+    for wait in rows[1]["facts"]["tactics"]["waits"].as_array().unwrap() {
+        if wait["by_source"].as_array().unwrap().iter().any(|s| {
+            s["can_hu"] == true
+                && s["patterns"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("peng_peng_hu"))
+        }) {
+            live += wait["unseen"].as_u64().unwrap();
+        }
+    }
+    assert_eq!(path["live"], live);
+}
+
+#[test]
+fn v4_does_not_double_count_overlapping_patterns_or_the_l3_reward() {
+    let mut e = Engine::study();
+    let mut q = route_example("discard-v4");
+    q["params"]["position"]["hand"] = json!([
+        "1w", "1w", "2w", "2w", "3w", "3w", "5w", "5w", "5w", "3t", "4t"
+    ]);
+    q["params"]["actions"] = Value::Array(
+        ["1w", "2w", "3w", "5w", "3t", "4t"]
+            .into_iter()
+            .map(|tile| json!({"type":"discard","tile":tile}))
+            .collect(),
+    );
+    let r = ok(&mut e, q);
+    assert_eq!(r["search"]["v3_baseline"]["tile"], "5w");
+    let discard = r["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["action"]["tile"] == "3t")
+        .unwrap();
+    let big = &discard["wuhan"]["big_hand"];
+    assert!(big["guard"].is_null());
+    assert_eq!(big["paths"][0]["pattern"], "qing_wan");
+    assert_eq!(big["paths"][0]["value"], 36);
+    assert_eq!(big["paths"][1]["pattern"], "peng_peng_hu");
+    assert_eq!(big["paths"][1]["value"], 34);
+    let l3 = discard["terms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["code"] == "BIG_HAND")
+        .unwrap();
+    assert_eq!(l3["points"], 6);
+    assert_eq!(big["adjustment"], 36 - 6);
+}
+
+#[test]
+fn v4_does_not_reward_risky_discards() {
+    let mut e = Engine::study();
+    for (id, reason) in [
+        ("risk-v4", "liability"),
+        ("danger-v4", "danger"),
+        ("feng-v4", "liability"),
+    ] {
+        let r = ok(&mut e, route_example(id));
+        let discard = r["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["action"]["tile"] == "3t")
+            .unwrap();
+        let big = &discard["wuhan"]["big_hand"];
+        assert_eq!(big["guard"], reason);
+        assert_eq!(big["adjustment"], 0);
+        assert!(big["paths"][0]["value"].as_i64().unwrap() > 0);
+        if id == "feng-v4" {
+            assert_eq!(big["paths"][0]["pattern"], "feng_yi_se");
+            assert_eq!(big["paths"][1]["pattern"], "peng_peng_hu");
+        }
     }
 }

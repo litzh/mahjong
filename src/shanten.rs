@@ -195,8 +195,33 @@ fn combine(left: &Entries, right: &Entries, sets: u8, limit: u8) -> Entries {
     table.entries
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Pattern {
+    PengPengHu,
+    QingWan,
+    QingBing,
+    QingTiao,
+    JiangYiSe,
+    FengYiSe,
+}
+
+impl Pattern {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::PengPengHu => "peng_peng_hu",
+            Self::QingWan | Self::QingBing | Self::QingTiao => "qing_yi_se",
+            Self::JiangYiSe => "jiang_yi_se",
+            Self::FengYiSe => "feng_yi_se",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Routes {
+    // 同一次求解保留各大和路线各自的缺牌并集，不能从整体最短路线反推。
+    #[serde(skip)]
+    pub(crate) big: [(Pattern, Option<Distance>); 6],
     normal: Option<i8>,
     special_258: Option<i8>,
     peng_peng_hu: Option<i8>,
@@ -228,7 +253,7 @@ struct Qing {
     t: Option<i8>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Distance {
     pub shanten: i8,
     need: u64,
@@ -396,6 +421,15 @@ impl Solver {
             ordinary: best(normal),
             special: best(special),
             routes: Routes {
+                big: [
+                    (Pattern::PengPengHu, peng),
+                    (Pattern::QingWan, qing[0]),
+                    (Pattern::QingBing, qing[1]),
+                    (Pattern::QingTiao, qing[2]),
+                    (Pattern::JiangYiSe, jiang),
+                    (Pattern::FengYiSe, feng),
+                ]
+                .map(|(pattern, v)| (pattern, v.map(distance))),
                 normal: value(normal),
                 special_258: value(special),
                 peng_peng_hu: value(peng),
