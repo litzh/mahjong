@@ -226,11 +226,17 @@ function Review({ check, goal }: { check: StabilityCheck; goal: string }) {
   )
 }
 
+function riskPercent(p: number) {
+  return p < 0.0001 ? '低于 0.01%' : (p * 100).toFixed(2) + '%'
+}
+
 function Simulation({ search, current, version, seat }: { seat: Seat; version: keyof typeof rolloutNames; search: NonNullable<Evaluation['search']>; current: Candidate }) {
   if (search.fallback) {
     return <p>{search.fallback === 'step_limit' ? '部分模拟尚未终局' : '局面信息不足'}，沿用 L3 建议。</p>
   }
   const estimate = current.estimate
+  const forecast = estimate?.forecast
+  const defense = search.defense
   const review = search.stability
   const changed = search.leader && describe(search.leader) !== describe(search.baseline)
   return (
@@ -243,6 +249,13 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
         {review.net && <Review check={review.net} goal="净分差" />}
         {review.placement && <Review check={review.placement} goal="名次提升" />}
       </div>}
+      {defense?.changed && <div>攻防复核从{describe(defense.before)}改为<b>{describe(defense.selected)}</b>。</div>}
+      {forecast && <div className="forecast">
+        <div>本张点炮风险 <b>{riskPercent(forecast.deal_in)}</b></div>
+        <div>预计点炮损失 {forecast.expected_loss < 0.01 ? '低于 0.01' : forecast.expected_loss.toFixed(2)} 分</div>
+        <div>本副预测净分 <b>{signed(forecast.mean_net)}</b></div>
+        <small>模拟中本张点炮 {forecast.immediate_hits} 次。预测结合可见牌与模拟，已扣除本张风险，不含连庄续副。</small>
+      </div>}
       {search.wind && <Placement context={search.wind} seat={seat} current={current} />}
       <Inference signals={search.inference} />
       <OpponentModels mixes={search.opponents} />
@@ -253,15 +266,15 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
               <small>庄家和牌率 {((estimate.repeat?.rate ?? 0) * 100).toFixed(1)}%，连庄时多模拟一副。</small>
             </div>
           )}
-          <div>平均净分 <b>{signed(estimate.mean_net)}</b> · 净分排名 {estimate.rank}</div>
+          <div>{forecast && '模拟'}平均净分 <b>{signed(estimate.mean_net)}</b> · 净分排名 {estimate.rank}</div>
           {estimate.ci95 && <div>95% 区间 {interval(estimate.ci95)}</div>}
-          <div>和牌 {(estimate.attack.hu.rate * 100).toFixed(1)}% · 点炮 {(estimate.defense.dian_pao.rate * 100).toFixed(1)}%</div>
+          <div>{forecast && '整副模拟'}和牌 {(estimate.attack.hu.rate * 100).toFixed(1)}% · 点炮 {(estimate.defense.dian_pao.rate * 100).toFixed(1)}%</div>
         </>
       ) : <div>此动作未入选模拟，以下为 L3 分析。</div>}
       {!search.wind && search.leader && search.compared_to && search.ci95 && (
         <small>
           {describe(search.leader)} 相对 {describe(search.compared_to)} 的净分差区间为 {interval(search.ci95)}。
-          {review?.net && review.net.outcome !== 'confirmed' ? '复核后保留 L3 首选。'
+          {defense?.changed ? '区间仅反映原始模拟，另按攻防风险调整了建议。' : review?.net && review.net.outcome !== 'confirmed' ? '复核后保留 L3 首选。'
             : search.evidence === 'insufficient'
             ? (changed ? '优势不明确，保留 L3 首选。' : '尚不能确认稳定优势。')
             : (changed ? '本次模拟支持调整 L3 首选。' : '模拟与 L3 建议一致。')}

@@ -36,6 +36,8 @@ pub struct Ranked {
     total_net: Points,
     pub mean_net: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) forecast: Option<super::defense::Forecast>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) wind: Option<super::placement::Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repeat: Option<Repeat>,
@@ -177,6 +179,7 @@ pub(super) fn summarize(
             action: c.action.clone(),
             total_net: Points(c.total),
             repeat: c.repeat,
+            forecast: None,
             wind: None,
             mean_net: stats::mean(c.total, n).unwrap(),
             ci95: stats::ci95(c.sums, n),

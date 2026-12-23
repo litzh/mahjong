@@ -361,6 +361,23 @@ impl Game {
         let result = self.judgment(s, t, src, settle);
         result.can_hu().then_some(result)
     }
+    // 仅离线标注。按截和顺序找出会和这张牌的首家，再用实际出牌后的责任结算。
+    #[cfg(test)]
+    pub(crate) fn discard_label(&self, from: Seat, tile: Tile) -> Option<(Seat, score::Points)> {
+        let src = Source {
+            kind: Origin::DianPao,
+            from: Some(from),
+        };
+        let winner = from
+            .others()
+            .into_iter()
+            .find(|&s| self.board.openings(s) > 0 && self.judgment(s, tile, src, false).can_hu())?;
+        let mut copy = self.clone();
+        copy.act(from, Action::Discard { tile });
+        let j = copy.hu(winner, true).unwrap();
+        let cost: score::Points = parse(&j.full["settlement"]["delta"][from.name()]).unwrap();
+        Some((winner, score::Points(-cost.0)))
+    }
     fn judgment(&self, s: Seat, t: Tile, src: Source, settle: bool) -> score::Judgment {
         if self.board.rules.tui_jin_stop_hu && self.obligations.missed_push.contains(&s) {
             return score::Judgment::rejected(src, "TUI_JIN_STOP_HU");

@@ -169,7 +169,7 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `ai.evaluate` 对局 | 同上 | `wind` | 全部合法动作的评价，`scope:"all"` |
 | `ai.evaluate` 独立 | `position,actions,profile,bot_seed` | `rev` 默认 0、本人可见的 `events`、`wind` | 仅比较给定动作，`scope:"subset"`，不抽取动作 |
 
-`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`。`style` 仅支持 `balanced`。L0 至 L3 的 `version` 为 1，L4 支持 1 至 8。省略版本时使用第 4 版，第 5 至 8 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
+`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`。`style` 仅支持 `balanced`。L0 至 L3 的 `version` 为 1，L4 支持 1 至 9。省略版本时使用第 4 版，第 5 至 9 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
 
 全求人计番与承包分别处理。四组明开、单钓点炮和时默认在 `patterns` 和 `items` 中列出 `quan_qiu_ren`。按自摸计的抢杠及其他自摸没有全求人。关闭 `quan_qiu_ren_da_hu` 只取消该番种。全求人本身不放宽将牌限制。仅点炮张为二五八时检查出牌前全将豁免，按点炮算的抢杠同理。若独立分析缺少当时手牌，`missing` 中的 `quan_qiu_ren_exemption` 表示豁免未知。这个名称仅用于缺失提示和旧谱兼容，新局不接受该配置。抢杠和全求人同时触发时，`liability` 同一座位可有两条原因，实际按一人分摊。详见[规则配置](规则配置.md)。
 
@@ -177,8 +177,8 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 
 - `rotations` 是已交庄次数，整数 0 至 15。连庄不增加，末庄填 15。
 - `scores` 是 A、B、C、D 四家的累计净分，包含本副已结算的七皮与十杠。每项为 `{num,den}`，分母为 1、2、3 或 6，四家之和为零。每家绝对值最多 10¹² 个六分之一分。格式或范围错误返回 `INVALID_PARAMS`。
-- 第 6 至 8 版可选 `wind.form`。其 `hands` 为已记录的副数，取 1 至 1000000。另一个必填字段 `logits` 为 A、B、C、D 顺序的四个整数对，每对分别记录相对 L3 的 L1、L2 对数几率，按 16 倍缩放，取 −96 至 96。可选 `logits_v8` 使用相同格式和范围，仅第 8 版读取。两份历史分别累积，相同时省略 `logits_v8`。缺少该字段时第 8 版沿用 `logits`。只能依据本风此前已结束各副的公开行为生成，具体算法见[行为摘要](AI设计.md#strength-results)。整风评测与 Web 自动维护。独立复算可直接使用 `first_difference.wind`，省略摘要时只参考本副。前 5 版和无法记住完整牌河前缀的配置忽略摘要。
-- `wind` 只供这一次决策使用，不写入牌局。独立牌谱没有整风历史，复算时应提供同一版本的公开积分。第 4 至 8 版缺少 `wind` 时只按各自的模拟净分决策。前 3 版忽略合法的积分输入。该字段不改变合法动作、暗手采样和实际结算。
+- 第 6 至 9 版可选 `wind.form`。其 `hands` 为已记录的副数，取 1 至 1000000。另一个必填字段 `logits` 为 A、B、C、D 顺序的四个整数对，每对分别记录相对 L3 的 L1、L2 对数几率，按 16 倍缩放，取 −96 至 96。可选 `logits_v8` 使用相同格式和范围，第 8、9 版读取。两份历史分别累积，相同时省略 `logits_v8`。缺少该字段时第 8、9 版沿用 `logits`。只能依据本风此前已结束各副的公开行为生成，具体算法见[行为摘要](AI设计.md#strength-results)。整风评测与 Web 自动维护。独立复算可直接使用 `first_difference.wind`，省略摘要时只参考本副。前 5 版和无法记住完整牌河前缀的配置忽略摘要。
+- `wind` 只供这一次决策使用，不写入牌局。独立牌谱没有整风历史，复算时应提供同一版本的公开积分。第 4 至 9 版缺少 `wind` 时不做名次评价。前 3 版忽略合法的积分输入。该字段不改变合法动作、暗手采样和实际结算。
 
 **感知设置**通过 `profile.perception` 传入。`{"level":2,"perception":{"level":1}}` 表示 L2 策略、M1 感知。内层 `level` 支持整数 0 至 4，见[感知预设](AI设计.md#perception)。也可以省略内层 `level`，按下表自定义，未提供的维度采用 M4。预设与自定义字段不能混用。
 
@@ -227,8 +227,8 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 
 | 字段 | 默认 | 范围 | 含义 |
 | --- | ---: | --- | --- |
-| `candidates` | 3 | 2 至 5 | 按 L3 分数入围的动作数上限。多选响应始终保留「过」作为对照 |
-| `samples` | 8 | 2 至 64 | 配对样本组数，第 7、8 版为组数上限。每组用相同的假设起点试完各动作 |
+| `candidates` | 3 | 2 至 5 | 模拟动作数上限。默认按 L3 分数入围。多选响应始终保留「过」作为对照 |
+| `samples` | 8 | 2 至 64 | 配对样本组数，第 7 至 9 版为组数上限。每组用相同的假设起点试完各动作 |
 | `max_steps` | 256 | 1 至 256 | 每个分支的步数上限，含指定的第一步 |
 
 有和必和，只有一个动作时直接选择。这些情况和没有行动权时省略 `search`。其他情况下，评价在 L3 字段之外增加以下信息。
@@ -237,26 +237,30 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 | --- | --- |
 | `search.baseline,leader,compared_to` | L3 首选、模拟平均净分最高的动作和它的比较对象。优先与 L3 首选比较，第一名就是 L3 首选时与第二名比较 |
 | `search.candidates,simulations,complete_samples` | 实际入围动作数、本副试跑分支总数、本副全部分支都到达终局的组数 |
-| `search.repeat_simulations?` | 开启连庄的 L4 第 3 至 8 版完成本副模拟后，额外试跑的副数。同一组内连庄且金顶状态一致的候选共用结果 |
+| `search.repeat_simulations?` | 开启连庄的 L4 第 3 至 9 版完成本副模拟后，额外试跑的副数。同一组内连庄且金顶状态一致的候选共用结果 |
 | `search.mean_delta,ci95,evidence` | 第一名减去比较对象的平均净分差、配对 95% 区间和证据。净分决策在区间下界大于零（`positive_interval`）时才允许改选，否则保留 L3 首选。名次决策另见 `search.wind` |
 | `search.opponents?` | 第 5 版普通决策建好采样器后返回三名对手的打法权重。每家含 `opening_discards`（可用的牌河前缀张数，0 至 3）和三个整数权重 `basic,shape,adaptive`。各自除以三项之和得到抽取概率。没有可用前缀时三项均为 1 |
-| `search.opponents?` 第 6 至 8 版 | `opening_discards` 为使用的牌河前缀张数（0 至 7）。`basic,shape,adaptive` 为实际分配给基础、牌形和攻防的模拟组数，第 6 版合计为 `budget.samples`，第 7、8 版合计为实际执行组数，提前结束时也按实列出 |
-| `search.opponents[座位].evidence` | 第 6 至 8 版提供 `chi,peng,kong`（吃、碰含加杠、点杠次数）、`links`（可能拆搭的连续牌对数）、`previous_hands`（使用的历史副数）以及 `likelihood`（L1、L2、L3 相对权重，除以三项之和得到概率）。不包含真实等级或其他座位暗牌 |
-| `search.inference` | 第 3 至 8 版建好采样器后返回按座位分组的持牌推断线索。省略本人和没有线索的对手，空对象表示均匀分配 |
-| `search.stability?` | 第 7、8 版成功完成搜索后提供。含组数上限 `limit`、首批组数 `pilot_samples`、后批组数 `confirmation_samples`（为 0 表示提前结束），以及净分复核 `net`、名次复核 `placement` |
+| `search.opponents?` 第 6 至 9 版 | `opening_discards` 为使用的牌河前缀张数（0 至 7）。`basic,shape,adaptive` 为实际分配给基础、牌形和攻防的模拟组数，第 6 版合计为 `budget.samples`，第 7 至 9 版合计为实际执行组数，提前结束时也按实列出 |
+| `search.opponents[座位].evidence` | 第 6 至 9 版提供 `chi,peng,kong`（吃、碰含加杠、点杠次数）、`links`（可能拆搭的连续牌对数）、`previous_hands`（使用的历史副数）以及 `likelihood`（L1、L2、L3 相对权重，除以三项之和得到概率）。不包含真实等级或其他座位暗牌 |
+| `search.inference` | 第 3 至 9 版建好采样器后返回按座位分组的持牌推断线索。省略本人和没有线索的对手，空对象表示均匀分配 |
+| `search.stability?` | 第 7 至 9 版成功完成搜索后提供。含组数上限 `limit`、首批组数 `pilot_samples`、后批组数 `confirmation_samples`（为 0 表示提前结束），以及净分复核 `net`、名次复核 `placement` |
+| `search.defense?` | 第 9 版成功完成普通舍牌风险评估时提供。原始模拟复核后的动作 `before`、攻防复核后的动作 `selected`、是否改选 `changed`。一风赛随后还会考虑名次 |
 | `search.fallback` | 正常为 `null`。可做 L3 评价但缺少采样依据为 `incomplete_position`，有分支截断为 `step_limit`。回退时沿用 L3，选中项标记 `SIMULATION_FALLBACK`，不返回模拟排名。执行错误单独报错 |
 | `candidates[].estimate` | 仅完成模拟的入围项提供，并标记 `MONTE_CARLO`。字段同[收益排名](#estimate)中的一项，含排名、平均净分、区间与攻防统计。原 `score,terms,facts` 保留 L3 解释。最终建议以 `probability:1` 为准 |
+| `candidates[].estimate.forecast?` | 第 9 版入围普通舍牌的本张点炮概率 `deal_in`、本张点炮期望支出 `expected_loss`（分，含未点炮的零支出）、本副剩余预测净分 `mean_net`（已扣本张风险，不含续副）。`immediate_hits` 是同批原始模拟中本张被和的次数，`sampled_loss` 是原始本张支出除以整批组数 |
 | `candidates[].estimate.repeat?` | 有连庄样本时，`rate` 为庄家和牌率，`mean_current` 为本副平均净分，`mean_extra` 为连庄多打一副带来的平均净分，未连庄样本贡献零。两项均值之和为 `mean_net` |
+
+第 9 版沿用第 8 版的对手模型。当 L3 首选为普通舍牌且有对手开口时，评估每张普通舍牌，允许以一张更安全的牌替换末位入围舍牌，保留 L3 首选。存在防守备选时跑满预算。攻防复核在净分复核后独立进行，允许在原始区间没有支持改选时主动防守。`estimate.mean_net`、`rank` 和区间仍是原始模拟结果，`forecast.mean_net` 没有对应的区间。见[算法与误差](AI设计.md#defense)和[对应请求](../examples/l4-defense.jsonl)。独立的 `ai.simulate` 不启用该策略层。
 
 第 8 版使用[按全求人新规则重训的模型](AI设计.md#retraining)。[同一步对照](../examples/l4-retrained.jsonl)只改 `profile.version`，两种策略都采用当前牌局的 `rules` 计分。第 6、7 版保留原有的对手模型参数。
 
-**第 7、8 版的改选复核**见[请求示例](../examples/l4-stability.jsonl)。首批使用上限的一半并向下取整。只有首批至少两组、没有待结算的连庄，且 L3 首选在净分与适用的名次目标上均未落后时才提前保留 L3。其余情况补足上限，步数耗尽时仍整次回退。
+**第 7 至 9 版的改选复核**见[请求示例](../examples/l4-stability.jsonl)。首批使用上限的一半并向下取整。只有首批至少两组、没有待结算的连庄，且 L3 首选在净分与适用的名次目标上均未落后时才提前保留 L3。第 9 版还要求没有防守备选。其余情况补足上限，步数耗尽时仍整次回退。
 
 - `net` 和 `placement` 只在该目标的配对区间下界为正、拟改选到另一个非 L3 动作时提供对象，其他情况为 `null`。净分与 L3 首选比较，名次与实际净分建议比较。名次决策可回到 L3。
 - `pilot_delta,confirmation_delta` 为两批的平均净分差（分）或平均名次提升（名），正数有利于提议。若公开行为估计对手为 L3 的权重占比至少一半，且提议提高对该家的 L3 风险分，`strong_threats` 列出该座位。
 - `outcome` 取 `pilot_disagrees`（首批首选不同或无优势）、`not_confirmed`（后批均值未占优）、`single_gain`（后批至少两组，去掉最大收益后不再占优）、`defense`（强手风险增高，压力测试未过）或 `confirmed`（通过）。具体规则和区间的局限见[分批复核](AI设计.md#stability-results)。`search.evidence` 仍只描述净分差区间。
 
-**名次评价。** L4 第 4 至 8 版收到 `wind` 且完成配对模拟时，额外返回下列字段。有和必和、单一动作、步数耗尽等情况不追加名次评价。
+**名次评价。** L4 第 4 至 9 版收到 `wind` 且完成配对模拟时，额外返回下列字段。有和必和、单一动作、步数耗尽等情况不追加名次评价。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -266,9 +270,9 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 | `candidates[].estimate.wind.projected_rank` | 预计最终平均名次，越小越好。已终场按实际名次，未终场按分差和剩余庄次[近似估计](AI设计.md#placement) |
 | `candidates[].estimate.wind.first_rate,finish_rate` | 模拟停止时排第一的样本比例（含并列），以及已打完一风的样本比例。尚未终场时，前者仅表示此刻居首的比例 |
 
-当 `rules.dealer_continues:true` 时，L4 第 3 至 8 版将[连庄收益](AI设计.md#wind)计入净分排名、区间和改选判断。攻防统计仍只反映本副。额外一副也受 `max_steps` 限制，一次决策总计最多 32768 步，超限整次退回 L3。独立的 `ai.simulate` 仍只试完本副。
+当 `rules.dealer_continues:true` 时，L4 第 3 至 9 版将[连庄收益](AI设计.md#wind)计入净分排名、区间和改选判断。攻防统计仍只反映本副。额外一副也受 `max_steps` 限制，一次决策总计最多 32768 步，超限整次退回 L3。独立的 `ai.simulate` 仍只试完本副。
 
-模拟依据过滤后的观察分配未知牌。传 `{"level":4}` 默认第 4 版，与第 3 版同样按[各家可见打法](AI设计.md#inference)调整持牌分布。第 1、2 版保持均匀分配。第 2 至 4 版后续四家用[牌形攻防模型](AI设计.md#adaptive)，第 1 版使用 L1 续局。第 5 版沿用第 4 版的持牌推断和名次决策，本人使用牌形攻防。三名对手分别按[估计的比例](AI设计.md#opponent-results)抽取打法。第 6 至 8 版按[公开行为和校准过的动作分布](AI设计.md#strength-results)先确定组数，再按座位分别洗牌。同组的全部候选和连庄追加模拟复用各家的选择。本人继承当前记忆，其他三家用 M4。评价只输出统计结果，不附采样种子、假设手牌或逐局明细。参见[改选与回退示例](../examples/l4.jsonl)及[采样假设和局限](AI设计.md#l4)。
+模拟依据过滤后的观察分配未知牌。传 `{"level":4}` 默认第 4 版，与第 3 版同样按[各家可见打法](AI设计.md#inference)调整持牌分布。第 1、2 版保持均匀分配。第 2 至 4 版后续四家用[牌形攻防模型](AI设计.md#adaptive)，第 1 版使用 L1 续局。第 5 版沿用第 4 版的持牌推断和名次决策，本人使用牌形攻防。三名对手分别按[估计的比例](AI设计.md#opponent-results)抽取打法。第 6 至 9 版按[公开行为和校准过的动作分布](AI设计.md#strength-results)先确定组数，再按座位分别洗牌。同组的全部候选和连庄追加模拟复用各家的选择。本人继承当前记忆，其他三家用 M4。评价只输出统计结果，不附采样种子、假设手牌或逐局明细。参见[改选与回退示例](../examples/l4.jsonl)及[采样假设和局限](AI设计.md#l4)。
 
 每家的 `known_discards` 统计记得归属的弃牌，包括已知供牌和当前待认领的舍牌。抢杠牌不算舍牌。`open_melds` 为明面子数。`read_weight` 为依据本局牌河估计的牌形推断权重，取整数 0 至 6。0 只保留皮癞偏好，6 表示对普通牌采用完整权重。该值不能直接换算为 AI 等级或准确率。`qing_suit` 为 `w`、`b`、`t` 或 `null`，`peng_peng`、`jiang_yi_se`、`feng_yi_se` 是布尔值。这些字段描述副露支持的可能方向，可以同时成立。
 
@@ -603,7 +607,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 
 - `config` 可原样用作下一次的 `params`，其中包含完整规则、策略和感知配置，省略感知即 M4。`versions` 给出引擎、策略、洗牌、牌谱和评测版本。`experiment_id` 依据版本与规范化配置生成，忽略请求编号、计时、并行度与留谱选项。复跑请同时保存版本和配置。
 - `seeds[]` 按输入顺序列出完整组的 `wall_seed,dealer,mean_delta,pairs`。每个配对含 `target,candidate,baseline,delta,first_difference`。两侧分别给出副编号 `id`、终局 `rev`、总决策数和目标座位决策数、和牌者、来源、金顶、净分 `net`、和牌项 `hu_delta`、责任和进度。单副分数及累计分为 `{num,den}`，均值与区间用小数。
-- 第 7、8 版的目标座位成功完成搜索时，单副 `search.stability` 和对应一侧的 `summary.candidate.stability` 或 `summary.baseline.stability` 会给出搜索次数 `searches`、提前结束次数 `early_stops`、实际与上限组数合计 `samples,sample_limit`（不含续副）、改选提议与未通过次数 `proposals,blocked`、风险上升与防守否决次数 `risk_checks,defense_blocks` 及最终偏离 L3 的次数 `changes`。净分与名次各计一次提议，最终动作每步只计一次。回退另计。
+- 第 7 至 9 版的目标座位成功完成搜索时，单副 `search.stability` 和对应一侧的 `summary.candidate.stability` 或 `summary.baseline.stability` 会给出搜索次数 `searches`、提前结束次数 `early_stops`、实际与上限组数合计 `samples,sample_limit`（不含续副）、改选提议与未通过次数 `proposals,blocked`、风险上升与防守否决次数 `risk_checks,defense_blocks` 及最终偏离 L3 的次数 `changes`。净分与名次各计一次提议，最终动作每步只计一次。第 9 版另记攻防评估次数 `forecast_reviews` 和其中改变建议的次数 `forecast_changes`，为零时省略。回退另计。
 - `records[副编号]` 可直接用作 `replay.load` 的 `record`。`first_difference` 为两套策略首次选出不同动作时的 `{rev,seat,candidate,baseline}`，涵盖响应窗口中未胜出的意向，无分歧时为 `null`。这里的 `rev` 是**决策前**版本。用它作 `until_rev` 载入任一侧牌谱，再用同一个 `expect_rev`、座位和机器人种子分别调用两次 `ai.decide`。若 `known_levels:true`，候选侧改用 `arena.decide`，参数在 `ai.decide` 基础上增加必填的 `opponents`，直接传回 `config.opponents`。该方法仅供研究模式复算 L4 第 5 版。普通决策和策略配置不接受等级注入。[跨副对照](../examples/arena-history.jsonl)中，候选使用 `first_difference.wind`，基线使用 `first_difference.baseline_wind`。两者积分和庄次相同。可用[离线报告](../README.md#arena)生成请求。
 
 **一风赛的返回值**
@@ -618,6 +622,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 **统计与异常**
 
 - `summary.candidate` 和 `summary.baseline` 分别汇总目标座位的净分、庄闲拆分、荒庄、进攻、防守和进度。比率均按该侧参赛副数计算，平均和牌所得和责任损失只取对应事件的和牌结算项。进度采用未过滤的本人视角，时点取事件后的版本与本人累计舍牌数，单张杠不补计作舍牌。均值只含达成样本，未知与未达成分列。详见[评测指标](AI设计.md#evaluation)。
+- 单副评测有完整组时，`summary.paired.dian_pao_reduction` 和 `dian_pao_saved` 分别给出**基线减候选**的点炮率差和每副点炮支出差，正值表示改善。点炮率差乘 100 即百分点，点炮支出仅取本人放炮时的和牌项实付，未放炮记零。两者均含 `mean_delta,ci95,evidence,unit,samples,resamples`，整组抽样方式与净分差相同。一风赛双方副数可能不同，省略这两个单副配对指标。
 - `summary.paired.mean_delta` 是每个配对中候选减基线的平均净分差。按整组牌墙种子有放回抽样 2,000 次，取均值差的 2.5% 和 97.5% 分位数作为 `ci95`。完整组少于两组或存在失败时区间为 `null`。区间缺失或包含零时 `evidence` 为 `insufficient`，其余为 `positive_interval` 或 `negative_interval`。小样本的区间仅供调试。
 - `summary.quality` 汇总完整组的决策数、验证副数、出现分歧的配对数，以及失败组和异常分类。`simulations` 统计双方各副全部座位实际试跑的模拟分支数，`fallbacks` 统计 L4 回退到 L3 的次数。单副有模拟或回退时，在 `search` 中列出这两项。可选的 `timing` 分两侧记录目标座位从获取视角、评价到选定动作的耗时，按 `turn,claim,rob,hai_di` 分类。仅一个候选的决策单列 `forced`。每类含 `count,median_us,p95_us`，无样本的类别省略。
 - 输入错误返回 `INVALID_PARAMS`，在 `play` 调用返回 `FORBIDDEN`。实验内出错时检查 `result.status`。全部完成为 `ok`，部分完成为 `partial`，全部失败为 `failed`。同一种子的八副必须全部通过才计入汇总，无成功组时两侧统计为 `null`。`failures[]` 保留失败种子及原因，策略或动作错误另附目标位、实验侧、步骤、已尝试动作和失败前牌谱。不会换用备用策略。修复后使用原配置重跑，保持庄家安排不变。

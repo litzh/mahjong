@@ -13,7 +13,7 @@ function profile(p, known = false) {
   const count = { none: '忽略弃牌', recent: '近期弃牌', approximate: '近似计牌', exact: '准确计牌' }
   const memory = p.perception ? count[p.perception.discard_count] : '完整感知'
   const budget = p.budget ? ` · ${p.budget.candidates} 候选 × ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组 × ${p.budget.max_steps} 步` : ''
-  const names = ['','基础随机','牌形攻防','持牌推断','统一攻防与比赛名次',known ? '已知等级（离线）' : '分家估计','分家模拟与行为校准','分批复核与强手风险检查','全求人新规重训与分批复核']
+  const names = ['','基础随机','牌形攻防','持牌推断','统一攻防与比赛名次',known ? '已知等级（离线）' : '分家估计','分家模拟与行为校准','分批复核与强手风险检查','全求人新规重训与分批复核','攻防评估与即时点炮预测']
   const model = p.level === 4 ? ` v${p.version} ${names[p.version] ?? ''}` : ''
   return `L${p.level}${model} · ${memory}${budget}`
 }
@@ -67,7 +67,7 @@ function table(headers, rows) {
 }
 
 // 只比较使用相同模拟预算和感知的 L4。按副和按风分别定标，中心竖线为零。
-function retrainingChart(rows, unit) {
+function comparisonChart(rows, unit) {
   const extent = Math.max(1, ...rows.flatMap(({ s }) => s.paired.ci95.map(Math.abs)))
   const x = value => 88 + 82 * value / extent
   const body = rows.map(({ c, s }) => {
@@ -83,7 +83,80 @@ function retrainingChart(rows, unit) {
       `<td>${net(s.candidate)}</td><td>v${c.baseline.version} · ${net(s.baseline)}</td>` +
       `<td><b>${signed(delta)}</b></td><td>${line}</td><td>[${signed(lo)}, ${signed(hi)}]</td></tr>`
   })
-  return `<h3>每${unit}净分</h3><div class="scroll"><table><thead><tr><th>对手</th><th>首种子</th><th>配对</th><th>v8</th><th>对照</th><th>分差</th><th><span style="display:inline-block;width:176px;text-align:center;font-size:inherit">← 下降　0　提升 →</span></th><th>95% 区间</th></tr></thead><tbody>${body.join('')}</tbody></table></div>`
+  return `<h3>每${unit}净分</h3><div class="scroll"><table><thead><tr><th>对手</th><th>首种子</th><th>配对</th><th>v${rows[0].c.candidate.version}</th><th>对照</th><th>分差</th><th><span style="display:inline-block;width:176px;text-align:center;font-size:inherit">← 下降　0　提升 →</span></th><th>95% 区间</th></tr></thead><tbody>${body.join('')}</tbody></table></div>`
+}
+
+// 首次分歧前两边牌局一致。普通舍牌后一次响应即结束，才计作本张点炮。
+function firstDiscard(r) {
+  const pairs = r.seeds.flatMap(g => g.pairs).filter(p => {
+    const f = p.first_difference
+    return f?.seat === p.target && arms.every(arm => f[arm].type === 'discard')
+  })
+  const hit = (p, arm) => p[arm].source?.type === 'dian_pao' && p[arm].source.from === p.target
+  const immediate = arm => pairs.filter(p => hit(p, arm) && p[arm].rev === p.first_difference.rev + 2).length
+  const later = arm => pairs.filter(p => hit(p, arm)).length - immediate(arm)
+  return [pairs.length, immediate('baseline'), immediate('candidate'), later('baseline'), later('candidate')]
+}
+
+// 仅汇总配置相同且牌墙互不重复的多批单副复验。保留每批的抽样数和机器人种子。
+function repeatedDefense(batches) {
+  const groups = new Map()
+  for (const { c, seeds, versions } of batches) {
+    const { wall_seeds, bot_seed, records, workers, timing, ...config } = c
+    const key = JSON.stringify([versions, config])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(seeds)
+  }
+  const results = []
+  for (const series of groups.values()) {
+    if (series.length < 2) continue
+    const walls = series.flat().map(g => g.wall_seed)
+    if (new Set(walls).size !== walls.length) continue
+    const scores = series.map(seeds => seeds.map(({ pairs }) => {
+      let net = 0, avoided = 0, saved = 0
+      for (const p of pairs) {
+        net += Math.round(6 * points(p.delta))
+        for (const arm of arms) {
+          const r = p[arm]
+          if (r.source?.type !== 'dian_pao' || r.source.from !== p.target) continue
+          const sign = arm === 'candidate' ? -1 : 1
+          avoided += sign
+          saved -= sign * Math.round(6 * points(r.hu_delta))
+        }
+      }
+      return [net, avoided, saved]
+    }))
+    // 独立于对局随机流。每次同时抽取同一牌墙四个座位的三项差值。
+    let state = 9195
+    const draw = n => {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      return Math.floor((state >>> 0) * n / 4294967296)
+    }
+    const sums = [[], [], []]
+    for (let i = 0; i < 2000; i++) {
+      const total = [0, 0, 0]
+      for (const batch of scores) {
+        for (let j = 0; j < batch.length; j++) {
+          const row = batch[draw(batch.length)]
+          for (let k = 0; k < 3; k++) total[k] += row[k]
+        }
+      }
+      total.forEach((x, k) => sums[k].push(x))
+    }
+    const pairs = walls.length * 4
+    const metrics = sums.map((col, k) => {
+      col.sort((a, b) => a - b)
+      const sum = scores.flat().reduce((s, row) => s + row[k], 0)
+      const show = n => signed(k === 1 ? 100 * n / pairs : n / (6 * pairs))
+      return show(sum) + ' [' + show(col[49]) + ', ' + show(col[1949]) + ']'
+    })
+    results.push([series.map(rows => rows[0].wall_seed).join(' / '), pairs, ...metrics])
+  }
+  if (!results.length) return ''
+  return '<h3>独立牌墙复验合计</h3><p>仅合并规则、版本、对手和预算相同，且牌墙种子互不重叠的单副实验。每批分别按牌墙整组抽样，合并 2,000 轮结果的 95% 区间。三列正值均表示 v9 改善。</p>' +
+    table(['各批首种子', '配对', '每副多得（分）', '点炮率降幅（百分点）', '每副少赔（分）'], results)
 }
 
 function placementBreakdown(r) {
@@ -190,11 +263,12 @@ pre{overflow:auto;max-height:480px;background:#f6f8f6;padding:16px}code{overflow
 const sections = []
 const comparisons = []
 const reviews = []
+const defense = []
 const retrained = []
 const modelGroups = new Map()
 const calibrated = new Map()
 const short = (p, known = false) => p.level === 4
-  ? `L4 v${p.version}${known ? ' 已知等级' : p.version === 8 ? ' 新规重训' : p.version === 7 ? ' 稳定模拟' : p.version === 6 ? ' 行为校准' : p.version === 5 ? ' 分家估计' : p.version === 4 ? ' 统一攻防' : ''} · ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组`
+  ? `L4 v${p.version}${known ? ' 已知等级' : p.version === 9 ? ' 攻防评估' : p.version === 8 ? ' 新规重训' : p.version === 7 ? ' 稳定模拟' : p.version === 6 ? ' 行为校准' : p.version === 5 ? ' 分家估计' : p.version === 4 ? ' 统一攻防' : ''} · ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组`
   : 'L' + p.level
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue
@@ -202,6 +276,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   sections.push(section(response))
   if (response.result?.status !== 'ok') continue
   const { config: c, summary: s, timing } = response.result
+  if (c.candidate.version === 9 && [4, 8].includes(c.baseline.version) && s.paired.ci95 &&
+      JSON.stringify({ ...c.candidate, version: c.baseline.version }) === JSON.stringify(c.baseline)) {
+    defense.push({ c, s, versions: response.result.versions, seeds: response.result.seeds, first: s.candidate.wind ? null : firstDiscard(response.result) })
+  }
   if (c.candidate.version === 8 && [4, 7].includes(c.baseline.version) && s.paired.ci95 &&
       JSON.stringify({ ...c.candidate, version: c.baseline.version }) === JSON.stringify(c.baseline)) {
     retrained.push({ c, s })
@@ -237,17 +315,49 @@ for await (const line of createInterface({ input: process.stdin })) {
     turn ? fmt(turn.median_us / 1000) + ' / ' + fmt(turn.p95_us / 1000) : '—',
   ])
 }
+if (defense.length) {
+  console.log('<article><h2>攻防评估 v9 的实战收益</h2><p>v9 在 v8 的基础上增加逐张点炮预测，并在攻势相近时复核安全打法。默认 v4 也参与对照。圆点是每副或每风配对净分差，横线是按牌墙整组抽样的 95% 区间。横线跨过零时，仍无法确定收益方向。</p>')
+  for (const wind of [false, true]) {
+    const rows = defense.filter(({ c }) => (c.match_mode === 'one_wind') === wind)
+    if (rows.length) console.log(comparisonChart(rows, wind ? '风' : '副'))
+  }
+  const hands = defense.filter(({ s }) => s.paired.dian_pao_reduction && s.paired.dian_pao_saved)
+  if (hands.length) {
+    const effect = ({ mean_delta, ci95 }, scale = 1) =>
+      signed(mean_delta * scale) + (ci95 ? ' [' + ci95.map(x => signed(x * scale)).join(', ') + ']' : '')
+    const rows = hands.map(({ c, s }) => {
+      const a = s.candidate, b = s.baseline
+      const stats = key => [b, a].map(x => rate(key(x))).join(' → ')
+      return [
+        c.opponents.map(p => 'L' + p.level).join(' / '), c.wall_seeds[0], 'v' + c.baseline.version + ' → v9',
+        stats(x => x.attack.hu), stats(x => x.defense.dian_pao),
+        effect(s.paired.dian_pao_reduction, 100), effect(s.paired.dian_pao_saved),
+        (a.stability?.forecast_changes ?? 0) + ' / ' + (a.stability?.forecast_reviews ?? 0),
+      ]
+    })
+    console.log('<h3>单副攻防变化</h3><p>和牌和点炮按对照 → v9 显示。点炮率降幅和每副少赔均为对照减 v9，正值表示改善。方括号内为 95% 区间。点炮支出只计本人放炮时实际承担的和牌结算，其他输赢计入净分。</p>')
+    console.log(table(['对手', '首种子', '版本', '和牌', '点炮', '点炮率降幅（百分点）', '每副少赔（分）', '攻防改选 / 复核'], rows))
+    console.log(repeatedDefense(hands))
+    const changed = hands.filter(({ c, first }) => c.baseline.version === 8 && first[0])
+    if (changed.length) {
+      console.log('<h3>换牌后，风险去了哪里？</h3><p>只看 v8 和 v9 首次选了不同普通舍牌的对局。分开统计该张立即点炮和后来自己再次出牌点炮的次数。这些对局按动作分歧筛选，全桌点炮率请看上表。</p>')
+      console.log(table(['对手', '首种子', '不同舍牌', 'v8 本张', 'v9 本张', 'v8 后续', 'v9 后续'],
+        changed.map(({ c, first }) => [c.opponents.map(p => 'L' + p.level).join(' / '), c.wall_seeds[0], ...first])))
+    }
+  }
+  console.log('<p>逐张风险仅用于有对手开口时的普通舍牌。下方各项可展开查看牌谱和复算请求。同批牌墙用于不同对照时，候选结果重复使用，不能合并计算样本量。</p></article>')
+}
 if (retrained.length) {
   console.log('<article><h2>新规重训后的实战净分</h2><p>v8 沿用 v7 的模拟预算与分批复核方法，重训了对手识别和打法分配。与 v7 的分差衡量重训效果。与默认 v4 的分差还包含模拟及决策方法的变化。</p>')
   for (const wind of [false, true]) {
     const rows = retrained.filter(({ c }) => (c.match_mode === 'one_wind') === wind)
       .sort((a, b) => b.c.baseline.version - a.c.baseline.version)
-    if (rows.length) console.log(retrainingChart(rows, wind ? '风' : '副'))
+    if (rows.length) console.log(comparisonChart(rows, wind ? '风' : '副'))
   }
   console.log('<p>圆点表示配对平均分差。横线为按牌墙整组重采样的 95% 区间，覆盖零时仍无法确定收益方向。各行单独计算，重复使用的牌墙不计作新增样本。</p></article>')
 }
 if (reviews.length) {
-  console.log('<article><h2>分批复核与模拟开销</h2><p>先用半数样本检查 L3 首选，只有需要比较其他动作、样本过少或涉及连庄才用满预算。组数只统计目标位成功完成的搜索，续副另计。</p>')
+  console.log('<article><h2>分批复核与模拟开销</h2><p>先用半数样本检查 L3 首选，需要比较其他动作、出现备选防守牌、样本过少或涉及连庄时用满预算。组数只统计目标位成功完成的搜索，续副另计。</p>')
   console.log(table(['实验', '目标位', '搜索', '提前结束', '实用组数 / 上限', '节省', '未通过 / 改选提议', '防守否决 / 风险上升', '最终偏离 L3'], reviews))
   console.log('<p>净分和名次分别计提议。未通过复核的动作无法据此判定为错误。同一配置更换基线会重复使用相同的候选决策，不能累计。</p></article>')
 }

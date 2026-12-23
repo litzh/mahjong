@@ -145,6 +145,11 @@ fn self_play_rotates_all_seats_and_reproduces_across_workers() {
     assert_eq!(s["candidate"]["non_dealer"]["games"], 6);
     assert_eq!(s["paired"]["samples"], 2);
     assert_eq!(s["paired"]["ci95"], json!([0., 0.]));
+    for key in ["dian_pao_reduction", "dian_pao_saved"] {
+        assert_eq!(s["paired"][key]["samples"], 2);
+        assert_eq!(s["paired"][key]["mean_delta"], 0.);
+        assert_eq!(s["paired"][key]["ci95"], json!([0., 0.]));
+    }
     assert_eq!(s["quality"]["diverging_pairs"], 0);
     assert_eq!(s["quality"]["verified_replays"], 16);
     let records = report["records"].as_object().unwrap();

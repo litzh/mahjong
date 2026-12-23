@@ -626,7 +626,7 @@ fn advanced_advice_and_replay_use_only_the_human_view_and_frozen_budget() {
     assert_eq!(player["budget"]["max_steps"], 256);
     assert_eq!(player["strategy"], "monte_carlo");
     assert_eq!(player["version"], 4);
-    for version in [1, 2, 3, 5, 6, 7, 8] {
+    for version in [1, 2, 3, 5, 6, 7, 8, 9] {
         let mut legacy = before.clone();
         legacy["session"]["players"]["B"]["version"] = json!(version);
         let old = Table::restore(new_id(), &legacy, None).unwrap();
@@ -717,14 +717,16 @@ fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
                     calibrated
                 );
                 let mut saved = t.archive();
-                let updated = t.advice_l4_with_version(Some(8)).unwrap();
-                assert_eq!(
-                    Table::restore(new_id(), &saved, None)
-                        .unwrap()
-                        .advice_l4_with_version(Some(8))
-                        .unwrap(),
-                    updated
-                );
+                for v in [8, 9] {
+                    let updated = t.advice_l4_with_version(Some(v)).unwrap();
+                    assert_eq!(
+                        Table::restore(new_id(), &saved, None)
+                            .unwrap()
+                            .advice_l4_with_version(Some(v))
+                            .unwrap(),
+                        updated
+                    );
+                }
                 let mut bad = saved.clone();
                 bad["session"]["history"][0]["reading"][0][1] = json!(65);
                 assert!(Table::restore(new_id(), &bad, None).is_err());

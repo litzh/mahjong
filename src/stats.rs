@@ -19,6 +19,11 @@ pub(crate) struct Breakdown {
     pub defense: Value,
 }
 
+pub(crate) fn dealt_in(r: &SeatResult) -> bool {
+    r.source
+        .is_some_and(|src| src.kind == Origin::DianPao && src.from == Some(r.seat))
+}
+
 /// 和牌损益只取和牌结算项，七皮和十杠已计入整副净分。每类责任每副至多记一次。
 pub(crate) fn breakdown(rows: &[&SeatResult]) -> Breakdown {
     let n = rows.len();
@@ -64,7 +69,7 @@ pub(crate) fn breakdown(rows: &[&SeatResult]) -> Breakdown {
         draw: count(rows.iter().filter(|r| r.winner.is_none()).count()),
         attack: json!({"hu":count(wins),"by_source":by_source,"jin_ding":count(gold),"mean_win_gain":mean(gains,wins)}),
         defense: json!({
-            "dian_pao":loss(|r|r.source.is_some_and(|src|src.kind==Origin::DianPao&&src.from==Some(r.seat))),
+            "dian_pao":loss(dealt_in),
             "robbed":loss(|r|r.source.is_some_and(|src|src.kind==Origin::QiangGang&&src.from==Some(r.seat))),
             "cheng_bao":loss(|r|r.liability.iter().any(|l|l["kind"]=="cheng_bao")),
             "pei_bao":loss(|r|r.liability.iter().any(|l|l["kind"]=="pei_bao"))

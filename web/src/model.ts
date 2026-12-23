@@ -13,7 +13,7 @@ export type Perception = {
   meld_source_memory: number | null
   wall: { mode: 'exact' | 'stage' | 'unknown' } | { mode: 'bucket'; size: number }
 }
-export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断', 4: '持牌推断与比赛名次', 5: '持牌推断与分家模拟 v5', 6: '分家模拟 v6', 7: '稳定模拟 v7', 8: '新规重训 v8' } as const
+export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断', 4: '持牌推断与比赛名次', 5: '持牌推断与分家模拟 v5', 6: '分家模拟 v6', 7: '稳定模拟 v7', 8: '新规重训 v8', 9: '攻防评估 v9' } as const
 export type Budget = { samples: number; candidates: number; max_steps: number }
 export type Players = BySeat<{ type: 'human' } | {
   type: 'ai'
@@ -205,6 +205,7 @@ export type Candidate = {
   estimate?: {
     rank: number
     mean_net: number
+    forecast?: { immediate_hits: number; sampled_loss: number; deal_in: number; expected_loss: number; mean_net: number }
     repeat?: { rate: number; mean_current: number; mean_extra: number }
     wind?: { projected_rank: number; first_rate: number; finish_rate: number }
     ci95: [number, number] | null
@@ -224,6 +225,7 @@ export type Evaluation = {
   profile: { version: keyof typeof rolloutNames }
   candidates: Candidate[]
   search?: {
+    defense?: { before: Action; selected: Action; changed: boolean }
     stability?: {
       limit: number
       pilot_samples: number

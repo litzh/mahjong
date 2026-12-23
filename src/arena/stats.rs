@@ -203,6 +203,26 @@ pub(super) fn summarize(groups: &[Group], seed: &str, failures: &[Value]) -> Res
         comparison["mean_rank_gain"] = ranks["mean_delta"].clone();
         comparison["rank_ci95"] = ranks["ci95"].clone();
         comparison["rank_evidence"] = ranks["evidence"].clone();
+    } else if !groups.is_empty() {
+        // 与净分用同一组牌墙抽样。正数为候选减少的点炮率和每副节省的点炮支出。
+        let mut avoided = vec![];
+        let mut saved = vec![];
+        for g in groups {
+            let (mut count, mut cost) = (0, 0);
+            for pair in &g.pairs {
+                for (sign, arm) in [(1, &pair.baseline), (-1, &pair.candidate)] {
+                    let r = &arm.rounds()[0].result;
+                    if stats::dealt_in(r) {
+                        count += sign;
+                        cost -= sign * r.hu_delta.0;
+                    }
+                }
+            }
+            avoided.push(count);
+            saved.push(cost);
+        }
+        comparison["dian_pao_reduction"] = paired_units(&avoided, seed, failures.is_empty(), 1.)?;
+        comparison["dian_pao_saved"] = paired(&saved, seed, failures.is_empty())?;
     }
     let pairs = groups.iter().flat_map(|g| &g.pairs);
     let rounds = pairs

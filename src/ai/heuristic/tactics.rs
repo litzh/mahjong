@@ -47,6 +47,18 @@ struct Threat {
 }
 
 impl Plan {
+    pub(in crate::ai) fn feeds_or_liable(&self) -> bool {
+        self.threats
+            .values()
+            .any(|t| t.feed_third || t.full_hand_liability == Some(true))
+    }
+
+    pub(in crate::ai) fn excluded(&self, seat: Seat) -> bool {
+        self.threats
+            .get(&seat)
+            .is_some_and(|t| t.possible_win == Some(false))
+    }
+
     pub(in crate::ai) fn risk(&self, seat: Seat) -> i32 {
         self.threats.get(&seat).map_or(0, |t| t.risk_points)
     }

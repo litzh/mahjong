@@ -136,7 +136,7 @@ fn budgets_are_bounded_frozen_and_non_recursive() {
         json!({"level":3,"budget":{}}),
         json!({"level":3,"version":2}),
         json!({"level":4,"version":0}),
-        json!({"level":4,"version":9}),
+        json!({"level":4,"version":10}),
         json!({"level":4,"known_levels":true}),
         json!({"level":4,"version":null}),
         json!({"model":"adaptive"}),
@@ -777,7 +777,7 @@ fn strong_table_seed_sensitivity() {
     let mut e = Engine::play();
     let mut q = strength("strong-v6");
     for samples in [8, 32] {
-        for version in [4, 5, 6, 7, 8] {
+        for version in [4, 5, 6, 7, 8, 9] {
             q["params"]["profile"] =
                 json!({"level":4,"version":version,"budget":{"samples":samples}});
             let mut frequencies = BTreeMap::new();
@@ -918,4 +918,113 @@ fn v7_handles_minimum_and_odd_budgets_and_never_ranks_truncated_groups() {
     assert_eq!(r["search"]["fallback"], "step_limit");
     assert!(r["search"].get("stability").is_none());
     assert_eq!(selected(&r), &r["search"]["baseline"]);
+}
+
+fn defense_example(id: &str) -> Value {
+    request(include_str!("../examples/l4-defense.jsonl"), id)
+}
+
+#[test]
+fn forecast_can_block_a_risky_rollout_or_add_a_safer_discard_without_losing_waits() {
+    let mut e = Engine::play();
+    for key in ["44020-D", "44011-D", "44043-B", "44008-C"] {
+        let previous = ok(&mut e, defense_example(&format!("{key}-v8")));
+        let q = defense_example(&format!("{key}-v9"));
+        let new = ok(&mut e, q.clone());
+        assert_eq!(new, ok(&mut e, q));
+        assert!(previous["search"].get("defense").is_none());
+        let check = &new["search"]["defense"];
+        assert_eq!(check["changed"], true);
+        assert_eq!(previous["search"]["baseline"], new["search"]["baseline"]);
+        let rows = new["candidates"].as_array().unwrap();
+        let by_action = |a: &Value| rows.iter().find(|c| &c["action"] == a).unwrap();
+        let old = by_action(&check["before"]);
+        let safer = by_action(&check["selected"]);
+        assert_eq!(safer["probability"], 1.);
+        assert_eq!(old["probability"], 0.);
+        assert_eq!(rows.iter().filter(|c| c["probability"] == 1.).count(), 1);
+        for metric in ["deal_in", "expected_loss"] {
+            assert!(
+                safer["estimate"]["forecast"][metric].as_f64().unwrap()
+                    < old["estimate"]["forecast"][metric].as_f64().unwrap()
+            );
+        }
+        assert!(
+            safer["facts"]["live_waits"].as_u64().unwrap_or(0)
+                >= old["facts"]["live_waits"].as_u64().unwrap_or(0)
+        );
+        assert_eq!(
+            new["search"]["simulations"].as_u64().unwrap(),
+            8 * new["search"]["candidates"].as_u64().unwrap()
+        );
+        for c in previous["candidates"].as_array().unwrap() {
+            assert!(c["estimate"].get("forecast").is_none());
+            let same = by_action(&c["action"]);
+            assert_eq!(same["facts"], c["facts"]);
+            if c["action"] == safer["action"] && key == "44008-C" {
+                assert!(c.get("estimate").is_none());
+            }
+        }
+        if key == "44020-D" {
+            assert_eq!(old["action"]["tile"], "5w");
+            assert_eq!(old["estimate"]["forecast"]["immediate_hits"], 0);
+            assert_eq!(old["estimate"]["mean_net"], 375.);
+            assert_eq!(safer["action"]["tile"], "1w");
+            assert_eq!(safer["estimate"]["mean_net"], 270.);
+            assert_eq!(new["search"]["leader"], old["action"]);
+            assert_eq!(new["search"]["stability"]["net"]["outcome"], "confirmed");
+        }
+    }
+}
+
+#[test]
+fn forecast_excludes_impossible_single_waits_under_both_full_hand_rules() {
+    let mut q = request(include_str!("../examples/l3.jsonl"), "defend");
+    let p = &mut q["params"]["position"];
+    p["melds"]["B"].as_array_mut().unwrap().extend([
+        json!({"type":"chi","tiles":["1t","2t","3t"],"take":"1t","from":"A"}),
+        json!({"type":"peng","tiles":["1z","1z","1z"],"take":"1z","from":"D"}),
+    ]);
+    p["singles"]["B"] = json!(["5z", "5z"]);
+    p["wall_left"] = json!(77);
+    q["params"]["profile"] = json!({"level":4,"version":9,"budget":{"samples":2}});
+    for big in [true, false] {
+        q["params"]["position"]["rules"] = json!({"quan_qiu_ren_da_hu":big});
+        let r = ok(&mut Engine::play(), q.clone());
+        let rows = r["candidates"].as_array().unwrap();
+        assert!(rows[0]["estimate"]["forecast"]["deal_in"].as_f64().unwrap() > 0.);
+        for c in &rows[1..] {
+            assert_eq!(c["facts"]["tactics"]["threats"]["B"]["possible_win"], false);
+            assert_eq!(c["estimate"]["forecast"]["deal_in"], 0.);
+            assert_eq!(c["estimate"]["forecast"]["expected_loss"], 0.);
+        }
+    }
+}
+
+#[test]
+fn defense_obeys_limited_memory_and_incomplete_search_fallback() {
+    let mut e = Engine::play();
+    let mut q = defense_example("44043-B-v9");
+    q["params"]["profile"]["perception"] = json!({"discard_order_memory":0});
+    let answer = ok(&mut e, q.clone());
+    assert!(answer["search"]["defense"].is_object());
+    for river in q["params"]["position"]["rivers"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        river.as_array_mut().unwrap().reverse();
+    }
+    assert_eq!(ok(&mut e, q.clone()), answer);
+    q["params"]["profile"]["budget"] = json!({"samples":2,"candidates":2,"max_steps":1});
+    let fallback = ok(&mut e, q);
+    assert_eq!(fallback["search"]["fallback"], "step_limit");
+    assert!(fallback["search"].get("defense").is_none());
+    for c in fallback["candidates"].as_array().unwrap() {
+        assert!(c.get("estimate").is_none());
+        assert_eq!(
+            c["probability"] == 1.,
+            c["action"] == fallback["search"]["baseline"]
+        );
+    }
 }

@@ -83,6 +83,10 @@ pub(super) struct Reviews {
     blocked: usize,
     risk_checks: usize,
     defense_blocks: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    forecast_reviews: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    forecast_changes: usize,
     changes: usize,
 }
 
@@ -100,6 +104,8 @@ impl Reviews {
         self.blocked += other.blocked;
         self.risk_checks += other.risk_checks;
         self.defense_blocks += other.defense_blocks;
+        self.forecast_reviews += other.forecast_reviews;
+        self.forecast_changes += other.forecast_changes;
         self.changes += other.changes;
     }
 }
@@ -198,6 +204,10 @@ pub(super) fn play(
                 {
                     let counts = &mut search.stability;
                     counts.searches += 1;
+                    if let Some(d) = &info.defense {
+                        counts.forecast_reviews += 1;
+                        counts.forecast_changes += usize::from(d.changed);
+                    }
                     counts.samples += info.complete_samples;
                     counts.sample_limit += review.limit;
                     counts.early_stops += usize::from(review.confirmation_samples == 0);

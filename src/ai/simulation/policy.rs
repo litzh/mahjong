@@ -1,7 +1,8 @@
 //! L4 只在 L3 的短名单上做一次配对搜索，续局使用版本指定的轻量模型，禁止递归。
 pub use super::estimate::Ranked as Estimate;
 use super::{
-    Config, MAX_WORK, Perception, Player, Sampler, Sampling, estimate, play_range, stability,
+    Config, MAX_WORK, Perception, Player, Sampler, Sampling, defense, estimate, play_range,
+    stability,
 };
 use crate::{
     Result,
@@ -63,6 +64,8 @@ pub struct Search {
     pub(crate) wind: Option<super::placement::Decision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stability: Option<stability::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) defense: Option<defense::Decision>,
     pub baseline: Action,
     pub leader: Option<Action>,
     pub compared_to: Option<Action>,
@@ -110,16 +113,16 @@ pub(in crate::ai) fn evaluate(
     {
         *shortlist.last_mut().unwrap() = pass;
     }
-    let actions: Vec<_> = shortlist.iter().map(|&i| rows[i].action.clone()).collect();
     let mut search = Search {
         inference: None,
         opponents: None,
         wind: None,
         stability: None,
-        baseline: actions[0].clone(),
+        defense: None,
+        baseline: rows[shortlist[0]].action.clone(),
         leader: None,
         compared_to: None,
-        candidates: actions.len(),
+        candidates: shortlist.len(),
         simulations: 0,
         repeat_simulations: None,
         complete_samples: 0,
@@ -168,6 +171,17 @@ pub(in crate::ai) fn evaluate(
         search.opponents =
             config.set_models(input.seat, profile.perception, sampler.signals(), reference);
     }
+    let defense = if profile.version >= 9 {
+        defense::Plan::prepare(
+            input,
+            rows,
+            &mut shortlist,
+            search.opponents.as_ref().unwrap(),
+        )?
+    } else {
+        None
+    };
+    let actions: Vec<_> = shortlist.iter().map(|&i| rows[i].action.clone()).collect();
     let review = profile.version >= 7;
     let split = if review {
         budget.samples / 2
@@ -187,7 +201,8 @@ pub(in crate::ai) fn evaluate(
     if review
         && failures.is_empty()
         && trials.iter().all(|t| t.complete)
-        && stability::expand(&trials, input.seat, wind, repeat_dealer)
+        && (defense.as_ref().is_some_and(|p| p.alternative.is_some())
+            || stability::expand(&trials, input.seat, wind, repeat_dealer))
     {
         let (more, errors) = run(split..budget.samples);
         trials.extend(more);
@@ -269,6 +284,10 @@ pub(in crate::ai) fn evaluate(
             net,
             placement: None,
         });
+    }
+    if let Some(plan) = defense {
+        search.defense =
+            Some(plan.review(&shortlist, rows, &trials, &mut report.ranking, &mut choice));
     }
     if let Some(mut ctx) = wind {
         // 赛况解释只返回公开积分，无需回显跨副模型输入。

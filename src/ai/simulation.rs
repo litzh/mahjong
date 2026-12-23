@@ -1,5 +1,6 @@
 //! 同一个样本的各候选共享起点和选牌随机流。排序只取所有候选共同完成的样本。
 mod behavior;
+mod defense;
 mod estimate;
 pub(in crate::ai) mod opponents;
 mod placement;

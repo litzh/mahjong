@@ -710,7 +710,7 @@ dialog:has(.rule-settings) {
 }
 .rollout-level {
   display: grid;
-  grid-template-columns: 1.15fr repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 2px;
 }
 .rollout-level button {
@@ -730,7 +730,7 @@ dialog:has(.rule-settings) {
 .stability small {
   display: block;
 }
-.placement-advice {
+.forecast, .placement-advice {
   border-block: 1px solid var(--line);
   padding: 7px 0;
   margin: 6px 0;
