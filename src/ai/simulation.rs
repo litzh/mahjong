@@ -26,6 +26,9 @@ const MAX_WORK: usize = 32_768;
 enum Model {
     Shape,
     Adaptive,
+    // 内战中的搜索叶节点，不能通过 ai.simulate 注入。
+    #[serde(skip)]
+    Wuhan,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

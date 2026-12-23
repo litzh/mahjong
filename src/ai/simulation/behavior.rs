@@ -251,7 +251,7 @@ fn close_choices(mut weights: Vec<usize>, scores: Vec<Option<i32>>) -> Vec<usize
     weights
 }
 
-// 仅供 L5 v3、v4 本座使用。没有开口或单张杠取舍时沿用原轻量模型。
+// L5 v3、v4 本座及内战的模拟对手使用。没有开口或单张杠取舍时沿用原轻量模型。
 fn own_weights(o: &Observation<'_>, style: ai::Style) -> Result<Vec<usize>> {
     use Action::*;
     use ai::Style::*;
@@ -339,6 +339,7 @@ pub(super) fn choose(
     let o = Observation::new(input, perception)?;
     let mut weights = match (self_style, model) {
         (Some(style), _) => own_weights(&o, style)?,
+        (None, Some(super::Model::Wuhan)) => own_weights(&o, ai::Style::Balanced)?,
         (None, Some(m)) => weights(&o, matches!(m, super::Model::Adaptive))?,
         (None, None) => basic_weights(&o)?,
     };

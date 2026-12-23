@@ -186,6 +186,18 @@ impl Sampler {
         })
     }
 
+    // 同级内战保留弃牌、副露等持牌线索，固定读牌权重，不按开局三张牌判断水平。
+    pub(super) fn peers(view: Position) -> Result<Self> {
+        let mut sampler = Self::new(view)?;
+        sampler.inference = Some(Inference::with_weights(
+            &sampler.view,
+            None,
+            sampler.seat,
+            |_| 6,
+        ));
+        Ok(sampler)
+    }
+
     pub(super) fn study(view: Position, sampling: Sampling) -> Result<Self> {
         let mut sampler = Self::new(view)?;
         if sampling == Sampling::Inferred {

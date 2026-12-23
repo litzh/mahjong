@@ -86,7 +86,7 @@ pub(crate) fn reference_evaluation(
         },
         bot_seed,
         wind,
-        Some(opponents.map(|p| p.strategy)),
+        Some(ai::Study::Known(opponents.map(|p| p.strategy))),
     )
 }
 

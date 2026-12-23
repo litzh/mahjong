@@ -2,6 +2,7 @@
 mod basic;
 mod heuristic;
 pub mod perception;
+pub(crate) mod research;
 mod sampling;
 pub(crate) mod simulation;
 pub(crate) mod wuhan;
@@ -20,6 +21,13 @@ use serde::{Deserialize, Serialize};
 pub(crate) use basic::duties;
 
 pub const VERSION: u32 = 1;
+
+// 研究对照只能从内部指定，不进入普通策略配置和存档。
+#[derive(Clone, Copy)]
+pub(crate) enum Study {
+    Known([Strategy; 3]),
+    Peers,
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -361,9 +369,16 @@ impl Profile {
         input: &DecisionInput<'_>,
         bot_seed: &str,
         wind: Option<WindContext>,
-        reference: Option<[Strategy; 3]>,
+        reference: Option<Study>,
     ) -> Result<Evaluation> {
-        if reference.is_some() && (self.strategy != Strategy::MonteCarlo || self.version != 5) {
+        if matches!(reference, Some(Study::Peers))
+            && (self.strategy != Strategy::Personalized || self.perception != Perception::FULL)
+        {
+            return Err(invalid("内战仅支持完整记忆的 L5"));
+        }
+        if matches!(reference, Some(Study::Known(_)))
+            && (self.strategy != Strategy::MonteCarlo || self.version != 5)
+        {
             return Err(invalid("已知对手等级仅用于 L4 v5 离线对照"));
         }
         if !(1..=self.strategy.latest_version()).contains(&self.version)

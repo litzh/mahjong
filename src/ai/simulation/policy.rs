@@ -104,7 +104,7 @@ pub(in crate::ai) fn evaluate(
     rev: u64,
     bot_seed: &str,
     wind: Option<crate::ai::WindContext>,
-    reference: Option<[crate::ai::Strategy; 3]>,
+    reference: Option<crate::ai::Study>,
 ) -> Result<Option<Search>> {
     // L5 共用已验证的 L4 v9 搜索流程，独立校准每个对手的模拟选牌。
     let personalized = profile.strategy == crate::ai::Strategy::Personalized;
@@ -169,7 +169,13 @@ pub(in crate::ai) fn evaluate(
         opponents: [Player::for_search(version, Perception::FULL); 3],
         summary_only: true,
     };
-    let sampler = match Sampler::observed(input, profile.perception, config.sampling) {
+    let peers = matches!(reference, Some(crate::ai::Study::Peers));
+    let source = if peers {
+        Sampler::peers(input.position.as_ref().clone())
+    } else {
+        Sampler::observed(input, profile.perception, config.sampling)
+    };
+    let sampler = match source {
         Ok(s) => s,
         Err(e) if e["code"] == "INCOMPLETE_POSITION" => {
             return Ok(Some(search.fallback(rows, "incomplete_position")));
@@ -177,7 +183,32 @@ pub(in crate::ai) fn evaluate(
         Err(e) => return Err(e),
     };
     search.inference = sampler.signals().cloned();
-    if version >= 6 {
+    if peers {
+        // 三家一致使用武汉攻防续局。外层双方均为完整 L5，内部不再递归搜索。
+        config.opponents = [Player::Modeled {
+            model: super::Model::Wuhan,
+            perception: Perception::FULL,
+        }; 3];
+        config.lineups = vec![config.opponents; budget.samples];
+        search.opponents = Some(
+            input
+                .seat
+                .others()
+                .map(|s| {
+                    (
+                        s,
+                        super::opponents::Mix {
+                            opening_discards: 0,
+                            basic: 0,
+                            shape: 0,
+                            adaptive: budget.samples,
+                            evidence: None,
+                        },
+                    )
+                })
+                .into(),
+        );
+    } else if version >= 6 {
         search.opponents = Some(config.stratify(
             input,
             profile.perception,
@@ -185,10 +216,14 @@ pub(in crate::ai) fn evaluate(
             version,
         )?);
     } else if version == 5 {
+        let known = match reference {
+            Some(crate::ai::Study::Known(levels)) => Some(levels),
+            _ => None,
+        };
         search.opponents =
-            config.set_models(input.seat, profile.perception, sampler.signals(), reference);
+            config.set_models(input.seat, profile.perception, sampler.signals(), known);
     }
-    if personalized {
+    if personalized && !peers {
         let habits = super::personal::estimate(
             input,
             profile.perception,

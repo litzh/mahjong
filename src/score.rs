@@ -547,26 +547,43 @@ pub(crate) fn closed_for_multiplier(p: &Position, seat: Seat) -> bool {
 }
 
 pub(crate) fn multiplier(p: &Position, w: Seat, s: Seat, gold: bool, interim: bool) -> i32 {
-    let mode = p.rules.interim_multiplier;
+    let prev = p.previous_jin_ding.flatten();
+    factor(
+        p.rules,
+        p.lai.is_some_and(|t| t.suit() == 3 || t.is_jiang()),
+        gold && (prev == Some(w) || prev == Some(s)),
+        interim,
+        closed_for_multiplier(p, s),
+        w.others().into_iter().all(|x| closed_for_multiplier(p, x)),
+    )
+}
+
+// 牌理枚举和真实结算共用同一套倍数。连金、反金与将癞或风癞只翻一次。
+pub(crate) fn factor(
+    rules: Rules,
+    lai_bonus: bool,
+    repeat_or_reverse: bool,
+    interim: bool,
+    closed: bool,
+    all_closed: bool,
+) -> i32 {
+    let mode = rules.interim_multiplier;
     if interim && mode == InterimMultiplier::None {
         return 1;
     }
-    let prev = p.previous_jin_ding.flatten();
-    let extra = p.lai.is_some_and(|t| t.suit() == 3 || t.is_jiang())
-        || (!interim && gold && (prev == Some(w) || prev == Some(s)));
+    let extra = lai_bonus || (!interim && repeat_or_reverse);
     let bonus = if extra { 2 } else { 1 };
     if interim && mode == InterimMultiplier::Lai {
         return bonus;
     }
-    let closed = |seat| closed_for_multiplier(p, seat);
-    let penalty = if w.others().into_iter().all(closed) {
+    let penalty = if all_closed {
         4
-    } else if closed(s) {
+    } else if closed {
         2
     } else {
         1
     };
-    if p.rules.stack_multipliers {
+    if rules.stack_multipliers {
         bonus * penalty
     } else {
         bonus.max(penalty)

@@ -2,7 +2,7 @@
 
 四人武汉麻将规则引擎，提供 Rust 库和标准输入输出上的 JSON Lines 协议。支持玩家分视角操作、指定种子或牌墙、回放分支和不完全信息分析。仓库附带本机单人 Web 牌桌，使用同一个 Rust 引擎。
 
-[规则配置](docs/规则配置.md) · [引擎设计](docs/引擎设计.md) · [AI 设计](docs/AI设计.md) · [AI 配对评测](#arena) · [向听数用例](cases/向听数用例.md) · [协议与示例](docs/JSON-Lines-协议.md) · [规则用例 v0.4](docs/武汉麻将口口番-规则用例.md) · [竞赛规则 PDF](docs/武汉麻将（推广）竞赛规则（试行%202025%20版）.pdf)
+[规则配置](docs/规则配置.md) · [引擎设计](docs/引擎设计.md) · [AI 设计](docs/AI设计.md) · [AI 配对评测](#arena) · [武汉麻将牌理](#research) · [向听数用例](cases/向听数用例.md) · [协议与示例](docs/JSON-Lines-协议.md) · [规则用例 v0.4](docs/武汉麻将口口番-规则用例.md) · [竞赛规则 PDF](docs/武汉麻将（推广）竞赛规则（试行%202025%20版）.pdf)
 
 ## 在电脑浏览器中对战
 
@@ -97,6 +97,20 @@ cargo build --locked --release
 ```
 
 也可以在 Rust 中用 `wuhan_mahjong::Engine::play()` 或 `Engine::study()` 创建进程内实例，调用 `request(serde_json::Value)` 或 `line(&[u8])`。
+
+<a id="research"></a>
+## 武汉麻将牌理与 L5 内战
+
+[牌理研究](docs/武汉麻将牌理.md)记录六番、金顶、开口倍数的条件收益，以及 2,560 副四家 L5 内战和四个局面的分支对照。[三个研究接口](docs/JSON-Lines-协议.md#research)只在 `study` 中使用，无需开局。
+
+```sh
+cargo build --locked --release --bin wuhan-mahjong
+mkdir -p .mahjong/research
+cat examples/research-payoffs.jsonl examples/research-self-play.jsonl examples/research-branches.jsonl | ./target/release/wuhan-mahjong study > .mahjong/research/results.jsonl
+node examples/research-report.mjs examples/research-branches.jsonl < .mahjong/research/results.jsonl > .mahjong/research/report.html
+```
+
+在浏览器中打开 `.mahjong/research/report.html`。调整三笔番数和开口状态算收益，展开内战结果可下载指定局面的复算请求。若只想看结算表，第一条管道仅输入 `examples/research-payoffs.jsonl` 即可。重跑全部内战耗时较长。
 
 <a id="arena"></a>
 ## 四家 AI 配对评测

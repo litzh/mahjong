@@ -133,6 +133,9 @@ impl Engine {
                 "replay.load"
                     | "case.list"
                     | "case.run"
+                    | "research.payoffs"
+                    | "research.self_play"
+                    | "research.branch"
                     | "arena.run"
                     | "arena.decide"
                     | "ai.simulate"
@@ -165,6 +168,9 @@ impl Engine {
             }
             "ai.simulate" => advice::simulate(self.game.as_ref(), p),
             "arena.run" => arena::run(p),
+            "research.payoffs" => ai::research::payoffs(p),
+            "research.self_play" => ai::research::self_play(p),
+            "research.branch" => ai::research::branch(p),
             "game.view" | "game.events" | "game.act" | "game.resolve" | "game.random_action"
             | "replay.export" => {
                 let game = self

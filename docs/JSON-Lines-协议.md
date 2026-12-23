@@ -31,6 +31,7 @@
 | `replay.export` | 导出指定视角的记录 | 完整记录只允许运行在研究模式或已终局的可信上层取得 |
 | `replay.load`、`case.list`、`case.run` | 还原、分支和回归测试 | 仅研究模式 |
 | [`arena.decide`](#arena) | 复算已知对手等级的离线候选 | 仅研究模式，只读 |
+| [`research.payoffs`、`research.self_play`、`research.branch`](#research) | 条件结算、L5 内战和同局面配对分支 | 仅研究模式，无需开局，只读 |
 | [`arena.run`](#arena) | 四家 AI 单副或一风配对评测 | 仅研究模式，无需开局，保持当前对局不变 |
 
 ```jsonl
@@ -653,6 +654,51 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 - `summary.paired.mean_delta` 是每个配对中候选减基线的平均净分差。按整组牌墙种子有放回抽样 2,000 次，取均值差的 2.5% 和 97.5% 分位数作为 `ci95`。完整组少于两组或存在失败时区间为 `null`。区间缺失或包含零时 `evidence` 为 `insufficient`，其余为 `positive_interval` 或 `negative_interval`。小样本的区间仅供调试。
 - `summary.quality` 汇总完整组的决策数、验证副数、出现分歧的配对数，以及失败组和异常分类。`simulations` 统计双方各副全部座位实际试跑的模拟分支数，`fallbacks` 统计 L4 或 L5 回退到 L3 的次数。单副有模拟或回退时，在 `search` 中列出这两项。可选的 `timing` 分两侧记录目标座位从获取视角、评价到选定动作的耗时，按 `turn,claim,rob,hai_di` 分类。仅一个候选的决策单列 `forced`。每类含 `count,median_us,p95_us`，无样本的类别省略。
 - 输入错误返回 `INVALID_PARAMS`，在 `play` 调用返回 `FORBIDDEN`。实验内出错时检查 `result.status`。全部完成为 `ok`，部分完成为 `partial`，全部失败为 `failed`。同一种子的八副必须全部通过才计入汇总，无成功组时两侧统计为 `null`。`failures[]` 保留失败种子及原因，策略或动作错误另附目标位、实验侧、步骤、已尝试动作和失败前牌谱。不会换用备用策略。修复后使用原配置重跑，保持庄家安排不变。
+
+<a id="research"></a>
+### 8.4 武汉麻将牌理研究
+
+三种方法只接受 `study`，无需当前副，也不修改当前副。在 `play` 下返回 `FORBIDDEN`。成功结果含 `version:1`。[牌理与实验结果](武汉麻将牌理.md)和[报告生成步骤](../README.md#research)使用下面的接口。
+
+#### research.payoffs
+
+[结算请求](../examples/research-payoffs.jsonl)要求 `ruleset,winner`，可选 `rules`、`enumerate`（默认 false）及 `cases`（默认空数组）。`payers` 从和家下家开始依次列出三家，所有三元数组按此顺序。每个情景包含以下字段。
+
+| 输入 | 含义 |
+| --- | --- |
+| `name,fan` | 非空且唯一的情景名和三笔已计番的非负整数，各不超过 65535。包含庄闲、牌型、来源等影响 |
+| `wind_hand,previous_jin_ding,lai_bonus` | 风一色直接金顶、上副金顶者、风癞或将癞。默认 false、null、false |
+| `closed,kong_only` | 未开口未开杠、仅开杠的付款家名单，不能重复或相交。其他付款家视为已开口 |
+| `liable` | 已判定实际承担责任的付款家，按人去重。三份名单默认均为空，均不能含和家 |
+| `sure_gain,miss_loss` | 立即和牌收入与继续后失败的净损失，均取非负整数，最大 65535，默认 0 |
+
+`grid` 给出无倍数的 1,331 个三笔番数组合，10 代表 10 番及以上。`eligible,gold` 是通过六番线和金顶的组合数。`single_increment,common_increment` 统计第一笔加一番和三笔各加一番的收益增量频数。`multipliers` 单独枚举 540 组状态，`by_payment,interim_by_payment` 各统计 1,620 笔。频数没有按实战概率加权。`enumerate:true` 额外返回两张表的 `rows`。
+
+`cases[]` 回显 `case`。`passes_fan,jin_ding,base,multipliers` 分别表示是否够番、是否金顶、基础分和逐笔倍数。`payments_before_liability` 是转移责任前按座位列出的金额。`delta` 是分摊后四家增减的精确分数，`gain` 是和家收入。`increment` 前三项分别只给对应的一笔加一番，末项三笔各加一番，跨金顶时重算倍数。`interim_payments` 独立展示途中结算的三笔金额，不计入 `gain`。`break_even` 返回 `(sure_gain + miss_loss) / (gain + miss_loss)` 的约分结果，超过 1 表示无法打平，未够番为 null。此接口不验证牌型、承包触发或实际可达性。
+
+#### research.self_play
+
+[全排列内战](../examples/research-self-play.jsonl)必填 `ruleset,baseline,candidate,wall_seeds,bot_seed`。牌墙种子为非空、无重复的十进制字符串数组。选填 `rules,previous_jin_ding,workers,capture_per_tag,records`。两种策略必须是 L5 配置对象，均用完整记忆 M4 和相同搜索预算。可分别设版本与风格。与分支接口共用 `mode:"l5_peers"`，关闭对手水平与个人风格估计。`workers` 是正整数，默认 1，实际并发受可用并行度限制。
+
+- `walls[]` 依照输入顺序从 A 轮庄。每面牌墙独立运行 16 副，`tables[].lineup` 的四个字符按座位 A 到 D 排列，字符 A 代表基线，B 代表候选。`results` 记录各家精确净分、和牌项、和家、来源及责任等。`records:true` 附带完整 `record`，默认省略。任一副未完成或重放不符则整个请求报错。`games,verified_replays` 在结果顶层。
+- `summary.compositions` 按全桌候选人数 0 到 4 汇总。`summary.effects` 按另外三家采用候选策略的人数 0 到 3 汇总。固定其余三家，只替换目标座位，`paired.mean_delta` 为候选减基线，`changed_net` 是净分有变化的配对数。每面牌墙各有 4、12、12、4 对。
+- `opportunities` 统计有选择时的机会，可同时命中多个标签，未命中时省略该键。`capture_per_tag` 为每个标签最多导出的局面数，默认 1，取 0 只计数。先保留每墙每类随机优先值最低的一条，再跨墙取最小的若干条，机会多的墙更容易入选。`examples[]` 提供从零开始的 `wall_index`、配桌、`rev`、座位、原选动作和可独立执行的 `request`。请求默认 8 组，含当时本人视角和合法动作，不含原牌墙种子。
+
+| 标签 | 选择时的含义 |
+| --- | --- |
+| `first_open,fourth_open,third_suit` | 可首次开口、可开第四口、已有两口且固定组与来牌同一数牌花色。后两者不保证最终达成全求人或下雨 |
+| `pi,last_lai,add_kong` | 可以单张杠皮、单张杠最后一张癞子、加杠 |
+| `six_gap,gold_gap` | 普通硬自摸小和口径下，对三家最低番恰好差一番到 6 或 10，且有提高固定番的候选。未要求已经听牌 |
+| `win_or_pass,small_win` | 当前可和、当前可和小和 |
+| `rain,push` | 有候选会漏下雨、可投皮且有推金义务 |
+
+#### research.branch
+
+[配对分支](../examples/research-branches.jsonl)要求 `position,players,actions,sample_seed,samples`。`position` 为与 `ai.simulate` 同口径的单家完整决策视角，只支持当前牌谱规则。`players` 为按 A 至 D 排列的四个 L5 配置对象，限制同内战。`actions` 至少两个不同的合法动作，可以只测子集。`sample_seed` 为十进制字符串，`samples` 为 1 至 256 的整数。可选 `sample_offset`，默认 0，最后一个绝对编号不超过 2³²−1。`max_steps` 为 1 至 512，默认 256。`workers` 同内战。`sampling` 默认为 `peers`，按公开牌线索推断未知牌，设为 `uniform` 可均匀分配起点未知牌。该设置不改变 L5 内部的决策算法。
+
+每个样本重建一次未知牌，复制后分别固定目标家的第一步。同期其他响应和后续决策照常执行。`assumptions` 记录其他人不可见的私人历史按空处理，净分从决策时点计至本副终局。`samples[].net` 按输入动作顺序返回精确分数。任一动作未终局时整组为 null，`status` 为 `truncated`，只汇总完整组，另列 `complete_samples,truncated_samples`。`results[].stats` 为每个动作的统计，无完整组时为 null。`comparisons[]` 按左减右给出配对分差及 `better,equal,worse` 次数。
+
+内战和分支都提供 `quality` 的决策、搜索、实际模拟和回退次数。`attack` 统计和牌、大和、硬和与金顶等，`defense` 统计点炮、被抢杠、承包等。`free_deal_in` 单列点炮但和牌项实付为零的次数和比率。`mean_paid` 按全部样本平均和牌项实付，`mean_interim` 单列途中净收付。事件可能重叠。`paired` 按整面牌墙或整组未知牌样本重抽 2,000 次，独立组数不足 2、有搜索回退或有截断时 `ci95` 为 null。
 
 ## 9. 错误与业务结果
 

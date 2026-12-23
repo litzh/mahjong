@@ -42,7 +42,7 @@ pub(super) fn recount(config: &Config, seat: Seat, mixes: &mut Seats<Mix>, used:
                     ..
                 } => m.shape += 1,
                 Player::Modeled {
-                    model: Model::Adaptive,
+                    model: Model::Adaptive | Model::Wuhan,
                     ..
                 } => m.adaptive += 1,
             }
@@ -112,8 +112,14 @@ impl Comparison<'_> {
             .opponents
             .iter()
             .filter_map(|(&s, m)| {
-                let [weak, medium, strong] = m.evidence?.likelihood;
-                (strong >= weak + medium && risk(to, s) > risk(from, s)).then_some(s)
+                // 内战固定三家强手，既不推断等级也不虚构牌河证据。
+                let strong = m
+                    .evidence
+                    .map_or(m.adaptive > 0 && m.basic + m.shape == 0, |e| {
+                        let [weak, medium, strong] = e.likelihood;
+                        strong >= weak + medium
+                    });
+                (strong && risk(to, s) > risk(from, s)).then_some(s)
             })
             .collect();
         let gains: Vec<_> = self
