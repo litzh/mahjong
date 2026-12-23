@@ -50,7 +50,10 @@ fn deterministic_resume_and_replay() {
         assert_eq!(t.archive(), second.archive());
         let orig = t.archive();
         let expected = match policy {
-            Policy::Heuristic | Policy::Intermediate | Policy::MonteCarlo => {
+            Policy::Heuristic
+            | Policy::Intermediate
+            | Policy::MonteCarlo
+            | Policy::Personalized => {
                 unreachable!("旧版只有两种随机策略")
             }
             Policy::Basic => {
@@ -734,6 +737,33 @@ fn a_wind_finishes_on_the_sixteenth_rotation_and_preserves_the_scorecard() {
                 bad["session"]["history"][0]["reading_v8"] =
                     json!([[65, 0], [0, 0], [0, 0], [0, 0]]);
                 assert!(Table::restore(new_id(), &bad, None).is_err());
+                let personal = t.advice_l5().unwrap();
+                assert_eq!(personal["profile"]["level"], 5);
+                assert_eq!(personal["search"]["personal"]["B"]["previous_hands"], 1);
+                assert_eq!(
+                    personal["search"]["personal"]["B"]["previous"],
+                    saved["session"]["history"][0]["personal"][1]
+                );
+                assert_eq!(
+                    t.branch(new_id(), 0).unwrap().advice_l5().unwrap(),
+                    personal
+                );
+                let mut bad = saved.clone();
+                bad["session"]["history"][0]["personal"][1]["chi"] = json!(5);
+                assert!(Table::restore(new_id(), &bad, None).is_err());
+                saved["session"]["history"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("personal");
+                let pre_l5 = Table::restore(new_id(), &saved, None)
+                    .unwrap()
+                    .advice_l5()
+                    .unwrap();
+                assert_eq!(pre_l5["search"]["personal"]["B"]["previous_hands"], 0);
+                assert_eq!(
+                    pre_l5["search"]["opponents"]["B"]["evidence"]["previous_hands"],
+                    1
+                );
                 // 旧档没有公开观察摘要，不能从上副赢家或输赢分倒推出对手水平。
                 let round = saved["session"]["history"][0].as_object_mut().unwrap();
                 round.remove("reading");

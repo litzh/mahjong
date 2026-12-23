@@ -87,6 +87,14 @@ pub(super) struct Reviews {
     forecast_reviews: usize,
     #[serde(skip_serializing_if = "is_zero")]
     forecast_changes: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    personal_reads: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    personal_adjusted: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    personal_guarded: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    personal_history: usize,
     changes: usize,
 }
 
@@ -106,6 +114,10 @@ impl Reviews {
         self.defense_blocks += other.defense_blocks;
         self.forecast_reviews += other.forecast_reviews;
         self.forecast_changes += other.forecast_changes;
+        self.personal_reads += other.personal_reads;
+        self.personal_adjusted += other.personal_adjusted;
+        self.personal_guarded += other.personal_guarded;
+        self.personal_history += other.personal_history;
         self.changes += other.changes;
     }
 }
@@ -178,12 +190,11 @@ pub(super) fn play(
             let start = (cfg.timing && s == target).then(Instant::now);
             let mut wind = opening.map(|ctx| g.wind_context(ctx)).transpose()?;
             // 单独检验历史对决策的影响。只移除基线目标位的历史，保留积分与其余三家的观察。
-            if cfg.baseline_current_hand_only
-                && arm == "baseline"
+            if arm == "baseline"
                 && s == target
                 && let Some(ctx) = &mut wind
             {
-                ctx.form = None;
+                cfg.baseline_context(ctx);
             }
             let evaluation = if cfg.known_levels && arm == "candidate" && s == target {
                 super::reference_evaluation(g, s, profile, &deal.bot_seed, wind, cfg.opponents)?
@@ -204,6 +215,14 @@ pub(super) fn play(
                 {
                     let counts = &mut search.stability;
                     counts.searches += 1;
+                    if let Some(personal) = &info.personal {
+                        for row in personal.values() {
+                            counts.personal_reads += 1;
+                            counts.personal_adjusted += usize::from(row.adjusted());
+                            counts.personal_guarded += usize::from(row.random_guard);
+                            counts.personal_history += usize::from(row.has_prior());
+                        }
+                    }
                     if let Some(d) = &info.defense {
                         counts.forecast_reviews += 1;
                         counts.forecast_changes += usize::from(d.changed);
@@ -263,7 +282,7 @@ pub(super) fn play(
     )?;
     let mut hand = Hand::new(deal.dealer, &result);
     if opening.is_some() {
-        hand.set_readings(ai::simulation::strength::completed(&game.position(None)));
+        hand.observe(&game.position(None));
     }
     let round = Round {
         deal: (!cfg.match_mode.free()).then(|| deal.clone()),

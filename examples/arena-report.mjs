@@ -12,9 +12,9 @@ const arms = ['candidate', 'baseline']
 function profile(p, known = false) {
   const count = { none: '忽略弃牌', recent: '近期弃牌', approximate: '近似计牌', exact: '准确计牌' }
   const memory = p.perception ? count[p.perception.discard_count] : '完整感知'
-  const budget = p.budget ? ` · ${p.budget.candidates} 候选 × ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组 × ${p.budget.max_steps} 步` : ''
+  const budget = p.budget ? ` · ${p.budget.candidates} 候选 × ${p.level === 5 || p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组 × ${p.budget.max_steps} 步` : ''
   const names = ['','基础随机','牌形攻防','持牌推断','统一攻防与比赛名次',known ? '已知等级（离线）' : '分家估计','分家模拟与行为校准','分批复核与强手风险检查','全求人新规重训与分批复核','攻防评估与即时点炮预测']
-  const model = p.level === 4 ? ` v${p.version} ${names[p.version] ?? ''}` : ''
+  const model = p.level === 5 ? ` v${p.version} 个人打法` : p.level === 4 ? ` v${p.version} ${names[p.version] ?? ''}` : ''
   return `L${p.level}${model} · ${memory}${budget}`
 }
 
@@ -66,8 +66,9 @@ function table(headers, rows) {
     <tbody>${rows.map(r => `<tr>${cells('td', r)}</tr>`).join('')}</tbody></table></div>`
 }
 
-// 只比较使用相同模拟预算和感知的 L4。按副和按风分别定标，中心竖线为零。
+// 只比较使用相同模拟预算和感知的策略。按副和按风分别定标，中心竖线为零。
 function comparisonChart(rows, unit) {
+  const name = p => `L${p.level} v${p.version}`
   const extent = Math.max(1, ...rows.flatMap(({ s }) => s.paired.ci95.map(Math.abs)))
   const x = value => 88 + 82 * value / extent
   const body = rows.map(({ c, s }) => {
@@ -80,10 +81,10 @@ function comparisonChart(rows, unit) {
     const net = a => fmt(a.wind?.mean_net ?? a.mean_net)
     const label = c.opponents.map(p => 'L' + p.level).join(' / ')
     return `<tr><td>${escape(label)}</td><td>${escape(c.wall_seeds[0])}</td><td>${s.pairs}</td>` +
-      `<td>${net(s.candidate)}</td><td>v${c.baseline.version} · ${net(s.baseline)}</td>` +
+      `<td>${net(s.candidate)}</td><td>${escape(name(c.baseline) + historyLabel(c))} · ${net(s.baseline)}</td>` +
       `<td><b>${signed(delta)}</b></td><td>${line}</td><td>[${signed(lo)}, ${signed(hi)}]</td></tr>`
   })
-  return `<h3>每${unit}净分</h3><div class="scroll"><table><thead><tr><th>对手</th><th>首种子</th><th>配对</th><th>v${rows[0].c.candidate.version}</th><th>对照</th><th>分差</th><th><span style="display:inline-block;width:176px;text-align:center;font-size:inherit">← 下降　0　提升 →</span></th><th>95% 区间</th></tr></thead><tbody>${body.join('')}</tbody></table></div>`
+  return `<h3>每${unit}净分</h3><div class="scroll"><table><thead><tr><th>对手</th><th>首种子</th><th>配对</th><th>${escape(name(rows[0].c.candidate))}</th><th>对照</th><th>分差</th><th><span style="display:inline-block;width:176px;text-align:center;font-size:inherit">← 下降　0　提升 →</span></th><th>95% 区间</th></tr></thead><tbody>${body.join('')}</tbody></table></div>`
 }
 
 // 首次分歧前两边牌局一致。普通舍牌后一次响应即结束，才计作本张点炮。
@@ -187,13 +188,18 @@ function placementBreakdown(r) {
       ${table(['圈', '候选改选 / 评估', '基线改选 / 评估'], rows)}</details>`
 }
 
+function historyLabel(config) {
+  return config.baseline_current_hand_only ? '（只看本副）'
+    : config.baseline_without_personal_history ? '（仅保留水平估计历史）' : ''
+}
+
 function results(r) {
   const { summary: s, config, seeds } = r
   const { paired: p, quality: q } = s
   if (!seeds.length) return '<p>没有完整种子组，无法汇总。</p>'
   const interval = p.ci95 ? p.ci95.map(signed).join(' 至 ') : '未计算'
   const evidence = { positive_interval: '区间为正', negative_interval: '区间为负', insufficient: '证据不足' }
-  const control = r.status === 'ok' && !config.known_levels && !config.baseline_current_hand_only && JSON.stringify(config.candidate) === JSON.stringify(config.baseline)
+  const control = r.status === 'ok' && !config.known_levels && !historyLabel(config) && JSON.stringify(config.candidate) === JSON.stringify(config.baseline)
   const metrics = arms.map((arm, i) => {
     const a = s[arm], t = r.timing?.[arm]?.turn
     return [
@@ -203,6 +209,11 @@ function results(r) {
     ]
   })
   const wind = config.match_mode === 'one_wind'
+  const personal = arms.flatMap((arm, i) => {
+    const v = s[arm].stability
+    return v?.personal_reads ? [[i ? '基线' : '候选', v.personal_reads, v.personal_adjusted ?? 0,
+      v.personal_guarded ?? 0, v.personal_history ?? 0]] : []
+  })
   const windTable = wind ? table(
     ['目标位', '场数', '总副数', '连庄次数', '净分 / 风', '平均名次', '第一名（含并列）', '独占第一', '连金', '反金', '按名次改选 / 评估'],
     arms.map((arm, i) => {
@@ -223,6 +234,8 @@ function results(r) {
     ${wind ? `<p>每风交庄 16 次。${config.rules.dealer_continues ? '庄家和牌连庄，连庄次数为全桌合计。' : '每副轮庄。'}连金和反金只统计目标位。</p>` : ''}
     ${p.mean_rank_gain != null ? `<p>平均名次提升 <b>${signed(p.mean_rank_gain)}</b>，95% 区间 ${p.rank_ci95?.map(signed).join(' 至 ') ?? '未计算'}。按基线名次减候选名次计算，正值表示候选排名更靠前。</p>` : ''}
     ${windTable}
+    ${personal.length ? table(['目标位', '对手观察次数', '权重有调整', '疑似随机，维持原权重', '有跨副打法记录'], personal) +
+      '<p>每次搜索分别统计三家。权重调整次数不能直接用作改选次数。</p>' : ''}
     ${wind ? placementBreakdown(r) : ''}
     ${table(['目标位', '净分 / 副', '庄家', '闲家', '和牌', '点炮', '有效听牌', '行牌中位 / P95 (μs)'], metrics)}
     <p>已核对 ${escape(q.verified_replays)} 份回放，共 ${escape(q.decisions)} 次决策。模拟 ${escape(q.simulations)} 条分支，回退 ${escape(q.fallbacks)} 次。非法动作 ${escape(q.illegal_actions)} 次，未完成 ${escape(q.unfinished)} 副，回放差异 ${escape(q.replay_mismatches)} 副。</p>
@@ -237,8 +250,9 @@ function section({ id, error, result: r }) {
   const rerun = download(experiment_id + '-run', '下载复跑请求', [{ id, method: 'arena.run', params: config }])
   const details = JSON.stringify({ versions: r.versions, config, summary: r.summary, timing: r.timing }, null, 2)
   return `<article><small>${escape(id)}　/　${escape(experiment_id)}</small>
-    <h2>${escape(profile(config.candidate, config.known_levels))} <span>对比</span> ${escape(profile(config.baseline))}${config.baseline_current_hand_only ? '（只看本副）' : ''}</h2>
-    ${config.baseline_current_hand_only ? '<p>两侧均使用相同的 v6 策略和预算。只有基线的目标座位不读取已经结束的各副的行为摘要，积分与庄位仍照常更新。</p>' : ''}
+    <h2>${escape(profile(config.candidate, config.known_levels))} <span>对比</span> ${escape(profile(config.baseline))}${historyLabel(config)}</h2>
+    ${config.baseline_without_personal_history ? '<p>两侧均用 L5。基线目标位保留跨副水平估计和本副选牌习惯，仅移除过去各副的选牌习惯。</p>' : ''}
+    ${config.baseline_current_hand_only ? '<p>两侧均使用相同的策略和预算。只有基线的目标座位不读取已经结束的各副的行为摘要，积分与庄位仍照常更新。</p>' : ''}
     ${failures.length ? `<details open><summary class="error">${failures.length} 组失败，已排除整组</summary><pre>${escape(JSON.stringify(failures, null, 2))}</pre></details>` : ''}
     ${results(r)}
     <details><summary>实验配置、完整统计与耗时</summary><p>${rerun}</p><pre>${escape(details)}</pre></details></article>`
@@ -263,19 +277,26 @@ pre{overflow:auto;max-height:480px;background:#f6f8f6;padding:16px}code{overflow
 const sections = []
 const comparisons = []
 const reviews = []
+const personal = []
 const defense = []
 const retrained = []
 const modelGroups = new Map()
 const calibrated = new Map()
 const short = (p, known = false) => p.level === 4
   ? `L4 v${p.version}${known ? ' 已知等级' : p.version === 9 ? ' 攻防评估' : p.version === 8 ? ' 新规重训' : p.version === 7 ? ' 稳定模拟' : p.version === 6 ? ' 行为校准' : p.version === 5 ? ' 分家估计' : p.version === 4 ? ' 统一攻防' : ''} · ${p.version >= 7 ? '最多 ' : ''}${p.budget.samples} 组`
-  : 'L' + p.level
+  : p.level === 5 ? `L5 v${p.version} 个人打法 · 最多 ${p.budget.samples} 组` : 'L' + p.level
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue
   const response = JSON.parse(line)
   sections.push(section(response))
   if (response.result?.status !== 'ok') continue
   const { config: c, summary: s, timing } = response.result
+  if (c.candidate.level === 5 && c.candidate.version === 1 && s.paired.ci95 &&
+      (c.baseline.level === 5 || (c.baseline.level === 4 && c.baseline.version === 9)) &&
+      JSON.stringify(c.candidate.perception) === JSON.stringify(c.baseline.perception) &&
+      JSON.stringify(c.candidate.budget) === JSON.stringify(c.baseline.budget)) {
+    personal.push({ c, s })
+  }
   if (c.candidate.version === 9 && [4, 8].includes(c.baseline.version) && s.paired.ci95 &&
       JSON.stringify({ ...c.candidate, version: c.baseline.version }) === JSON.stringify(c.baseline)) {
     defense.push({ c, s, versions: response.result.versions, seeds: response.result.seeds, first: s.candidate.wind ? null : firstDiscard(response.result) })
@@ -310,10 +331,18 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const turn = timing?.candidate?.turn
   comparisons.push([
-    response.id, c.match_mode === 'one_wind' ? '每风' : '每副', short(c.candidate, c.known_levels), short(c.baseline) + (c.baseline_current_hand_only ? '（只看本副）' : ''), c.opponents.map(p => short(p)).join(' / '),
+    response.id, c.match_mode === 'one_wind' ? '每风' : '每副', short(c.candidate, c.known_levels), short(c.baseline) + historyLabel(c), c.opponents.map(p => short(p)).join(' / '),
     s.pairs, signed(s.candidate.wind?.mean_net ?? s.candidate.mean_net), signed(s.baseline.wind?.mean_net ?? s.baseline.mean_net), signed(s.paired.mean_delta), s.paired.ci95?.map(signed).join(' 至 ') ?? '—',
     turn ? fmt(turn.median_us / 1000) + ' / ' + fmt(turn.p95_us / 1000) : '—',
   ])
+}
+if (personal.length) {
+  console.log('<article><h2>L5 个人打法与自我对战</h2><p>圆点表示净分差，横线表示按牌墙整组抽样的 95% 区间。相同策略的自身对照用于检查复现性。同一批牌墙的多项对照不能累加为独立样本。</p>')
+  for (const wind of [false, true]) {
+    const rows = personal.filter(({ c }) => (c.match_mode === 'one_wind') === wind)
+    if (rows.length) console.log(comparisonChart(rows, wind ? '风' : '副'))
+  }
+  console.log('</article>')
 }
 if (defense.length) {
   console.log('<article><h2>攻防评估 v9 的实战收益</h2><p>v9 在 v8 的基础上增加逐张点炮预测，并在攻势相近时复核安全打法。默认 v4 也参与对照。圆点是每副或每风配对净分差，横线是按牌墙整组抽样的 95% 区间。横线跨过零时，仍无法确定收益方向。</p>')

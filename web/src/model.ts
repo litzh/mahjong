@@ -3,9 +3,9 @@ import type { Rules } from './Rules'
 export const seats = ['A', 'B', 'C', 'D'] as const
 export type Seat = (typeof seats)[number]
 export type BySeat<T> = Record<Seat, T>
-export const policyName = { uniform: '完全随机', basic: '基础随机', heuristic: '初级 AI', intermediate: '中级 AI', monte_carlo: '高级 AI' }
+export const policyName = { uniform: '完全随机', basic: '基础随机', heuristic: '初级 AI', intermediate: '中级 AI', monte_carlo: '高级 AI', personalized: '对手建模' }
 export type Policy = keyof typeof policyName
-export const levels = { uniform: 0, basic: 1, heuristic: 2, intermediate: 3, monte_carlo: 4 } as const
+export const levels = { uniform: 0, basic: 1, heuristic: 2, intermediate: 3, monte_carlo: 4, personalized: 5 } as const
 export type Perception = {
   discard_owner_memory: number | null
   discard_order_memory: number | null
@@ -17,8 +17,8 @@ export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌�
 export type Budget = { samples: number; candidates: number; max_steps: number }
 export type Players = BySeat<{ type: 'human' } | {
   type: 'ai'
-  strategy: 'uniform' | 'basic' | 'heuristic' | 'monte_carlo'
-  level: 0 | 1 | 2 | 3 | 4
+  strategy: 'uniform' | 'basic' | 'heuristic' | 'monte_carlo' | 'personalized'
+  level: 0 | 1 | 2 | 3 | 4 | 5
   version: keyof typeof rolloutNames
   budget?: Budget
   perception?: Perception
@@ -164,7 +164,7 @@ export function seatStrategy(t: Table, s: Seat) {
   const p = t.session.players[s]
   if (p.type === 'human') return '我'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
-  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + rolloutNames[p.version] : '')
+  return policyName[seatPolicy(p)] + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.level === 5 || p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + (p.level === 5 ? '个人打法 v1' : rolloutNames[p.version]) : '')
 }
 export type Judgment = {
   can_hu: boolean | null
@@ -221,6 +221,7 @@ export type StabilityCheck = {
   strong_threats: Seat[]
 }
 
+type PublicCounts = { chi: number; peng: number; discards: number; outer: number; jiang: number }
 export type Evaluation = {
   seat: Seat
   profile: { version: keyof typeof rolloutNames }
@@ -234,6 +235,13 @@ export type Evaluation = {
       net: StabilityCheck | null
       placement: StabilityCheck | null
     }
+    personal?: Partial<BySeat<{
+      current: PublicCounts
+      previous: PublicCounts
+      previous_hands: number
+      random_guard: boolean
+      weights: { chi: number; peng: number; outer: number; jiang: number }
+    }>>
     opponents?: Partial<BySeat<{
       opening_discards: number
       basic: number
@@ -286,6 +294,7 @@ export type Analysis = {
   advice?: Evaluation
   advice_l3?: Evaluation
   advice_l4?: Evaluation
+  advice_l5?: Evaluation
   counts: Record<string, { unseen: number }>
   options?: { action: Action; waits: Wait[] }[]
   waits?: Wait[]

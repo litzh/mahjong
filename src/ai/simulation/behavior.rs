@@ -209,17 +209,21 @@ impl<'a> Model<'a> {
 }
 
 // 只比较同档动作，保留基础策略的和牌、补皮、推金、下雨和留癞优先级。
-fn weights(input: &Observation<'_>, defend: bool) -> Result<Vec<usize>> {
+pub(super) fn basic_weights(input: &Observation<'_>) -> Result<Vec<usize>> {
     let priorities = basic::priorities(input)?;
     let first = priorities
         .iter()
         .map(|r| r.random_priority())
         .min()
         .ok_or_else(|| invalid("模拟无合法动作"))?;
-    let mut weights: Vec<_> = priorities
+    Ok(priorities
         .iter()
         .map(|r| usize::from(r.random_priority() == first))
-        .collect();
+        .collect())
+}
+
+pub(super) fn weights(input: &Observation<'_>, defend: bool) -> Result<Vec<usize>> {
+    let mut weights = basic_weights(input)?;
     if weights.iter().sum::<usize>() == 1 {
         return Ok(weights);
     }
@@ -247,12 +251,25 @@ pub(super) fn choose(
     input: &DecisionInput<'_>,
     perception: Perception,
     seed: &str,
-    defend: bool,
+    model: Option<super::Model>,
+    personal: Option<super::personal::Weights>,
 ) -> Result<Action> {
-    let weights = weights(&Observation::new(input, perception)?, defend)?;
-    // 按座位和步骤分流，不受其他分支耗用随机数影响。
-    let mut index = ai::choose(seed, input.rev, input.seat, weights.iter().sum())?
-        .ok_or_else(|| invalid("模拟无可选动作"))?;
+    let o = Observation::new(input, perception)?;
+    let mut weights = match model {
+        Some(m) => weights(&o, matches!(m, super::Model::Adaptive))?,
+        None => basic_weights(&o)?,
+    };
+    let original = weights.iter().sum::<usize>();
+    if let Some(profile) = personal {
+        profile.adjust(input.legal_actions, &mut weights);
+    }
+    // 沿用原选牌流的分位区间，在区间内均匀细分。避免权重总数改变使所有动作重新洗牌。
+    let total = weights.iter().sum::<usize>();
+    let mut rng = crate::tiles::stream_rng(seed, ai::decision_stream(input.rev, input.seat)?)?;
+    let mut index = crate::tiles::uniform(&mut rng, original);
+    if original != total {
+        index = (index * total + crate::tiles::uniform(&mut rng, total)) / original;
+    }
     for (action, weight) in input.legal_actions.iter().zip(weights) {
         if index < weight {
             return Ok(action.clone());

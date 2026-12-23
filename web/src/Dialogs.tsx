@@ -43,6 +43,7 @@ const descriptions: Record<Policy, string> = {
   heuristic: '比较向听和进张，考虑开口与补牌。',
   intermediate: '比较做牌收益，防点炮和承包。',
   monte_carlo: '模拟多种出法，比较净分与名次。',
+  personalized: '根据各家吃碰、弃牌习惯调整模拟。',
 }
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -90,7 +91,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
     Object.fromEntries(seats.map((s) => {
       const p = t.session.players[s]
       return [s, p.type === 'ai' && p.budget
-        ? { version: p.version, budget: p.budget }
+        ? { version: p.level === 5 ? 4 : p.version, budget: p.budget }
         : { version: 4, budget: { samples: 8, candidates: 3, max_steps: 256 } }]
     })) as BySeat<Simulation>,
   )
@@ -101,6 +102,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
     })) as BySeat<Policy>,
   )
   const bots = seats.filter((s) => s !== cfg.human)
+  const searching = bots.filter((s) => levels[policies[s]] >= 4)
   const common = bots.every((s) => policies[s] === policies[bots[0]]) ? policies[bots[0]] : null
   const [individual, expand] = useState(!common)
   const memorySummary = bots.every((s) => samePerception(memory[s], memory[bots[0]]))
@@ -136,6 +138,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           s, s === cfg.human ? { type: 'human' } : {
             type: 'ai', level: levels[policies[s]], perception: memory[s],
             ...(policies[s] === 'monte_carlo' && simulations[s]),
+            ...(policies[s] === 'personalized' && { version: 1, budget: simulations[s].budget }),
           },
         ]))
         run('new', { config: { ...cfg, policy: common ?? cfg.policy }, players })
@@ -184,22 +187,23 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           ))}
         </div>
       )}
-      {bots.some((s) => policies[s] === 'monte_carlo') && (
+      {searching.length > 0 && (
         <div className="l4-budget">
-          <h3>模拟打法与组数 <small>「比赛名次」为默认打法。分家模拟 v5 依据本副弃牌，v6 还参考副露和本风历史。v7 分批复核，v8 按新规则重训，v9 评估即时点炮风险与本副收益。v7 起组数为上限。v5 至 v9 为实验选项。</small></h3>
+          <h3>模拟打法与组数 <small>L4 默认使用「比赛名次」。L5 依据本副公开行为和同一风内的历史调整各家打法。L4 v7 起和 L5 的组数为上限。</small></h3>
           <div className="bot-seats">
-            {bots.filter((s) => policies[s] === 'monte_carlo').map((s) => {
+            {searching.map((s) => {
+              const personal = policies[s] === 'personalized'
               const { version, budget } = simulations[s]
               return (
                 <div key={s} className="rollout-settings">
                   <span>{wind(s)}家</span>
-                  <select
+                  {personal ? <span>个人打法 v1</span> : <select
                     aria-label={wind(s) + '家模拟打法'}
                     value={version}
                     onChange={(e) => setSimulations({ ...simulations, [s]: { version: Number(e.target.value), budget } })}
                   >
                     {([9, 8, 7, 6, 5, 4, 3, 2, 1] as const).map((n) => <option key={n} value={n}>{n === 4 ? '比赛名次' : rolloutNames[n]}</option>)}
-                  </select>
+                  </select>}
                   <select
                     aria-label={wind(s) + '家模拟组数'}
                     value={budget.samples}
@@ -207,7 +211,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
                   >
                     {[...new Set([4, 8, 16, 32, budget.samples])].sort((a, b) => a - b)
                       .filter((n) => n * budget.max_steps * budget.candidates <= 32768)
-                      .map((n) => <option key={n} value={n}>{version >= 7 && '最多 '}{n} 组</option>)}
+                      .map((n) => <option key={n} value={n}>{(personal || version >= 7) && '最多 '}{n} 组</option>)}
                   </select>
                 </div>
               )

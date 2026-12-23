@@ -1,6 +1,8 @@
 //! 跨副的赛程与积分。每次交庄推进一庄，连续坐庄仍属于同一庄次。
 use crate::{
-    Result, Rules, invalid,
+    Result, Rules,
+    ai::simulation::personal::{Counts, History},
+    invalid,
     model::*,
     score::{Outcome, Points},
     tiles,
@@ -21,6 +23,8 @@ pub(crate) struct Form {
     // 旧历史只保存了一组权重。相同的两组也只写一份。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logits_v8: Option<Reading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<History>,
 }
 
 impl Form {
@@ -67,6 +71,7 @@ impl TryFrom<Scoreboard> for WindContext {
         }
         if data.form.is_some_and(|f| {
             !(1..=1_000_000).contains(&f.hands)
+                || f.personal.is_some_and(|h| !h.valid(f.hands))
                 || f.logits
                     .iter()
                     .chain(f.logits_v8.iter().flatten())
@@ -143,6 +148,8 @@ pub(crate) struct Hand {
     pub reading: Option<Reading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading_v8: Option<Reading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<[Counts; 4]>,
 }
 impl Hand {
     pub fn new(dealer: Seat, outcome: &Outcome) -> Self {
@@ -153,9 +160,13 @@ impl Hand {
             delta: outcome.delta.clone(),
             reading: None,
             reading_v8: None,
+            personal: None,
         }
     }
-    pub fn set_readings(&mut self, (original, updated): (Reading, Reading)) {
+    pub fn observe(&mut self, p: &Position) {
+        let (original, updated) = crate::ai::simulation::strength::completed(p);
+        self.personal =
+            Some(SEATS.map(|s| Counts::observe(p.groups(s), p.rivers[&s].iter().copied())));
         self.reading = Some(original);
         self.reading_v8 = (updated != original).then_some(updated);
     }
@@ -237,8 +248,14 @@ impl Progress {
             {
                 return Err(invalid("跨副行为记录超出范围"));
             }
+            if let Some(rows) = h.personal {
+                if rows.iter().any(|c| !c.valid(1)) {
+                    return Err(invalid("个人打法统计超过单副上限"));
+                }
+                self.form.personal.get_or_insert_default().add(rows);
+            }
             self.form.observe((r, updated));
-        } else if h.reading_v8.is_some() {
+        } else if h.reading_v8.is_some() || h.personal.is_some() {
             return Err(invalid("缺少原始跨副行为记录"));
         }
         for s in SEATS {
@@ -274,6 +291,7 @@ mod tests {
             winner: None,
             reading: None,
             reading_v8: None,
+            personal: None,
             jin_ding: false,
             delta: per_seat(|_| Points(0)),
         };

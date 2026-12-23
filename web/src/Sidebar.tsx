@@ -205,7 +205,7 @@ function verdict(j: Judgment) {
   )
 }
 // 只复用同一步的结果，避免翻页时根据上一步的候选发起模拟。
-function useStudyResult<T>(t: Table, op: 'analyze' | 'advice_l4', enabled = true, version?: 4 | 5 | 6 | 7 | 8 | 9) {
+function useStudyResult<T>(t: Table, op: 'analyze' | 'advice_l4' | 'advice_l5', enabled = true, version?: 4 | 5 | 6 | 7 | 8 | 9) {
   const [saved, save] = useState<{ table: Table; result?: T; error?: string }>()
   const current = saved?.table === t ? saved : undefined
   useEffect(() => {
@@ -224,7 +224,7 @@ function useStudyResult<T>(t: Table, op: 'analyze' | 'advice_l4', enabled = true
 }
 
 function Study({ t, selected }: { t: Table; selected: number }) {
-  const [level, setLevel] = useState<2 | 3 | 4>(2)
+  const [level, setLevel] = useState<2 | 3 | 4 | 5>(2)
   const { result: data, error } = useStudyResult<Analysis | null>(t, 'analyze') ?? {}
   const needL4 = level === 4 && !!data?.advice_l3
   const [version, setVersion] = useState<4 | 5 | 6 | 7 | 8 | 9>(4)
@@ -234,7 +234,9 @@ function Study({ t, selected }: { t: Table; selected: number }) {
   const stable = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 7, 7)
   const retrained = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 8, 8)
   const defense = useStudyResult<Evaluation>(t, 'advice_l4', needL4 && version === 9, 9)
-  const current = { 4: unified, 5: estimated, 6: calibrated, 7: stable, 8: retrained, 9: defense }[version]
+  const needL5 = level === 5 && !!data?.advice_l3
+  const personal = useStudyResult<Evaluation>(t, 'advice_l5', needL5)
+  const current = needL5 ? personal : { 4: unified, 5: estimated, 6: calibrated, 7: stable, 8: retrained, 9: defense }[version]
   const code = handFor(t)[selected]
   const opts = data?.options
   const waits = opts?.find((o) => o.action.tile === code)?.waits ?? data?.waits
@@ -263,6 +265,7 @@ function Study({ t, selected }: { t: Table; selected: number }) {
               <button aria-pressed={level === 2} onClick={() => setLevel(2)}>L2 初级</button>
               <button aria-pressed={level === 3} onClick={() => setLevel(3)}>L3 中级</button>
               <button aria-pressed={level === 4} onClick={() => setLevel(4)}>L4 高级</button>
+              <button aria-pressed={level === 5} onClick={() => setLevel(5)}>L5 建模</button>
             </div>
           )}
           {needL4 && (
@@ -275,10 +278,10 @@ function Study({ t, selected }: { t: Table; selected: number }) {
               <button aria-pressed={version === 9} onClick={() => setVersion(9)} title="逐张评估即时点炮损失，兼顾活听和本副收益">攻防 v9</button>
             </div>
           )}
-          {needL4 && !current ? <p role="status">正在模拟候选动作…</p>
-            : level === 4 && current?.error ? <p role="alert">{current.error}</p>
+          {(needL4 || needL5) && !current ? <p role="status">正在模拟候选动作…</p>
+            : level >= 4 && current?.error ? <p role="alert">{current.error}</p>
             : <Advice key={[t.game_id, t.rev, selected, level, version].join('-')}
-                data={{ ...data, advice_l4: current?.result }} code={code} level={level} />}
+                data={{ ...data, advice_l4: needL4 ? current?.result : undefined, advice_l5: personal?.result }} code={code} level={level} />}
           {data.current && <p>当前来牌 · {verdict(data.current)}</p>}
           {(waits || opts) && (
             <>

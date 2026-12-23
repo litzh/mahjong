@@ -135,11 +135,7 @@ pub(super) fn play_pair(
         if a.is_none() && b.is_none() {
             break;
         }
-        if !cfg.known_levels
-            && !cfg.baseline_current_hand_only
-            && cfg.candidate == cfg.baseline
-            && a != b
-        {
+        if !cfg.known_levels && !cfg.history_control() && cfg.candidate == cfg.baseline && a != b {
             return Err(
                 json!({"wall_seed":wall_seed,"dealer":dealer,"target":target,
                 "failure":{"code":"SELF_MISMATCH","hand":left.rounds.len(),"candidate":a,"baseline":b}}),
@@ -160,8 +156,8 @@ pub(super) fn play_pair(
                 }))?;
                 let mut context = prefix.wind_context(opening)?;
                 diff["wind"] = json!(context);
-                if cfg.baseline_current_hand_only {
-                    context.form = None;
+                if cfg.history_control() {
+                    cfg.baseline_context(&mut context);
                     diff["baseline_wind"] = json!(context);
                 }
             }

@@ -106,7 +106,38 @@ function Tactics({ plan }: { plan: NonNullable<Progress['tactics']> }) {
 const signed = (n: number) => (n > 0 ? '+' : '') + Number(n.toFixed(2))
 const interval = (ci: [number, number]) => signed(ci[0]) + ' 至 ' + signed(ci[1])
 
-function OpponentModels({ mixes }: { mixes: NonNullable<Evaluation['search']>['opponents'] }) {
+type SearchResult = NonNullable<Evaluation['search']>
+function PersonalModels({ players }: { players: SearchResult['personal'] }) {
+  if (!players) return null
+  const factor = (n: number) => '×' + (n / 100).toFixed(2)
+  return (
+    <details className="opponent-models personal-models" onToggle={(event) => {
+      if (event.currentTarget.open) event.currentTarget.scrollIntoView({ block: 'start' })
+    }}>
+      <summary>各家选牌习惯</summary>
+      {seats.map((s) => {
+        const h = players[s]
+        if (!h) return null
+        const { current: c, previous: p, weights: w } = h
+        return (
+          <div key={s}>
+            <b>{wind(s)}家</b> · 本副吃 {c.chi}，碰杠 {c.peng}，牌河 {c.discards} 张
+            {h.previous_hands > 0 && <div>此前 {h.previous_hands} 副 · 吃 {p.chi}，碰杠 {p.peng}，牌河 {p.discards} 张</div>}
+            {h.random_guard ? <div>可能偏随机，沿用基础权重。</div>
+              : Object.values(w).every((v) => v === 100) ? <div>暂不调整选牌权重。</div>
+              : <>
+                <div>吃 {factor(w.chi)} · 碰杠 {factor(w.peng)}</div>
+                <div>弃幺九字 {factor(w.outer)} · 弃将 {factor(w.jiang)}</div>
+              </>}
+          </div>
+        )
+      })}
+      <small>只统计公开牌河与明副露。倍数作用于模拟中的备选动作，越大越倾向选择该类动作。</small>
+    </details>
+  )
+}
+
+function OpponentModels({ mixes }: { mixes: SearchResult['opponents'] }) {
   if (!mixes) return null
   const calibrated = seats.some((s) => mixes[s]?.evidence)
   return (
@@ -243,7 +274,7 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
   return (
     <div className="simulation">
       <strong>{search.candidates} 个动作 · {search.complete_samples} 组配对模拟</strong>
-      <div>模拟打法 · {rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
+      <div>模拟打法 · {search.personal ? '个人打法 v1' : rolloutNames[version === 4 && !search.wind ? 3 : version]}</div>
       {review && <div className="stability">
         上限 {review.limit} 组 · 首批 {review.pilot_samples} 组
         {review.confirmation_samples ? ' · 后批 ' + review.confirmation_samples + ' 组' : '，L3 首选未落后，提前结束。'}
@@ -259,6 +290,7 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
       </div>}
       {search.wind && <Placement context={search.wind} seat={seat} current={current} />}
       <Inference signals={search.inference} />
+      <PersonalModels players={search.personal} />
       <OpponentModels mixes={search.opponents} />
       {estimate ? (
         <>
@@ -285,12 +317,12 @@ function Simulation({ search, current, version, seat }: { seat: Seat; version: k
   )
 }
 
-export function Advice({ data, code, level }: { data: Analysis; code?: string; level: 2 | 3 | 4 }) {
+export function Advice({ data, code, level }: { data: Analysis; code?: string; level: 2 | 3 | 4 | 5 }) {
   const [preview, show] = useState<Candidate>()
-  const advice = level === 4 ? data.advice_l4 : level === 3 ? data.advice_l3 : data.advice
+  const advice = level === 5 ? data.advice_l5 : level === 4 ? data.advice_l4 : level === 3 ? data.advice_l3 : data.advice
   const simulated = !!advice?.search && !advice.search.fallback
   const rows = [...(advice?.candidates ?? [])].sort((a, b) => {
-    if (level === 4) {
+    if (level >= 4) {
       const order = b.probability - a.probability
         || (a.estimate?.wind?.projected_rank ?? 99) - (b.estimate?.wind?.projected_rank ?? 99)
         || (a.estimate?.rank ?? 99) - (b.estimate?.rank ?? 99)

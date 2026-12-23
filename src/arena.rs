@@ -38,6 +38,8 @@ struct Config {
     known_levels: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     baseline_current_hand_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    baseline_without_personal_history: bool,
     baseline: Profile,
     opponents: [Profile; 3],
     wall_seeds: Vec<String>,
@@ -109,10 +111,23 @@ impl Config {
         if cfg.baseline_current_hand_only
             && (cfg.match_mode.free()
                 || cfg.baseline != cfg.candidate
-                || cfg.baseline.version != 6
-                || cfg.baseline.strategy != ai::Strategy::MonteCarlo)
+                || !(cfg.baseline.strategy == ai::Strategy::Personalized
+                    || (cfg.baseline.version == 6
+                        && cfg.baseline.strategy == ai::Strategy::MonteCarlo)))
         {
-            return Err(invalid("跨副历史对照须使用一风赛及两个相同的 L4 v6 策略"));
+            return Err(invalid(
+                "跨副历史对照须使用一风赛及两个相同的 L4 v6 或 L5 策略",
+            ));
+        }
+        if cfg.baseline_without_personal_history
+            && (cfg.match_mode.free()
+                || cfg.baseline_current_hand_only
+                || cfg.baseline != cfg.candidate
+                || cfg.baseline.strategy != ai::Strategy::Personalized)
+        {
+            return Err(invalid(
+                "个人打法历史对照须使用一风赛和两个相同的 L5 策略，不能同时移除全部历史",
+            ));
         }
         if cfg.ruleset != RULESET || cfg.rotation != rotation() || cfg.dealer_schedule != schedule()
         {
@@ -130,6 +145,21 @@ impl Config {
             }
         }
         Ok(cfg)
+    }
+
+    fn history_control(&self) -> bool {
+        self.baseline_current_hand_only || self.baseline_without_personal_history
+    }
+
+    // 实战与首次分歧的复算须传入同一份积分和历史。
+    fn baseline_context(&self, ctx: &mut ai::WindContext) {
+        if self.baseline_current_hand_only {
+            ctx.form = None;
+        } else if self.baseline_without_personal_history
+            && let Some(f) = &mut ctx.form
+        {
+            f.personal = None;
+        }
     }
 
     fn players(&self, target: Seat, profile: Profile) -> Seats<Profile> {

@@ -366,12 +366,7 @@ dialog::backdrop {
     width: min(760px, 94vw);
   }
   .policies {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-}
-@media (max-width: 739px) {
-  .policies button:last-child {
-    grid-column: 1 / -1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 .policies button {

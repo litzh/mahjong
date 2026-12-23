@@ -1028,3 +1028,120 @@ fn defense_obeys_limited_memory_and_incomplete_search_fallback() {
         );
     }
 }
+
+fn personal(id: &str) -> Value {
+    request(include_str!("../examples/l5.jsonl"), id)
+}
+
+#[test]
+fn l5_changes_simulated_choices_but_keeps_v9_inference_and_candidates() {
+    let mut e = Engine::play();
+    let old = ok(&mut e, personal("personal-strong-v9"));
+    let mut q = personal("personal-strong-l5");
+    let new = ok(&mut e, q.clone());
+    q["params"]["profile"] = json!({"level":5});
+    assert_eq!(ok(&mut e, q), new);
+    assert_eq!(new["profile"]["strategy"], "personalized");
+    assert_eq!(new["profile"]["version"], 1);
+    for key in ["baseline", "inference", "opponents"] {
+        assert_eq!(old["search"][key], new["search"][key]);
+    }
+    for (a, b) in old["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(new["candidates"].as_array().unwrap())
+    {
+        assert_eq!(a["action"], b["action"]);
+        assert_eq!(a.get("estimate").is_some(), b.get("estimate").is_some());
+    }
+    assert!(old["search"].get("personal").is_none());
+    let rows = &new["search"]["personal"];
+    assert_eq!(rows.as_object().unwrap().len(), 3);
+    assert!(rows.get("A").is_none());
+    assert_eq!(
+        rows["B"]["current"],
+        json!({"chi":1,"peng":0,"discards":4,"outer":4,"jiang":0})
+    );
+    assert_ne!(rows["B"]["weights"], rows["C"]["weights"]);
+    assert_eq!(selected(&old)["tile"], "1t");
+    assert_eq!(selected(&new)["tile"], "9t");
+    let limited = ok(&mut e, personal("personal-strong-m0"));
+    let others = &limited["search"]["personal"];
+    for h in others.as_object().unwrap().values() {
+        assert_eq!(h["current"]["discards"], 0);
+    }
+    assert_eq!(others["B"]["current"]["chi"], 1);
+    assert_eq!(
+        others["D"]["weights"],
+        json!({"chi":100,"peng":100,"outer":100,"jiang":100})
+    );
+}
+
+#[test]
+fn personal_history_is_seat_specific_and_respects_short_memory_and_random_guard() {
+    let mut e = Engine::play();
+    let current = ok(&mut e, personal("personal-only-current"));
+    let mut q = personal("personal-only-l5");
+    let full = ok(&mut e, q.clone());
+    assert_eq!(selected(&current)["tile"], "4t");
+    assert_eq!(selected(&full)["tile"], "7t");
+    let h = &full["search"]["personal"];
+    assert_eq!(h["A"]["random_guard"], true);
+    assert_eq!(
+        h["A"]["weights"],
+        json!({"chi":100,"peng":100,"outer":100,"jiang":100})
+    );
+    for (i, s) in ["A", "B", "C"].iter().enumerate() {
+        assert_eq!(h[s]["previous_hands"], 1);
+        assert_eq!(
+            h[s]["previous"],
+            q["params"]["wind"]["form"]["personal"]["seats"][i]
+        );
+        let old = &current["search"]["personal"][s];
+        assert_eq!(old["previous_hands"], 0);
+        assert_eq!(old["current"], h[s]["current"]);
+        assert_eq!(
+            current["search"]["opponents"][s]["evidence"],
+            full["search"]["opponents"][s]["evidence"]
+        );
+    }
+    for level in 0..4 {
+        q["params"]["profile"]["perception"] = json!({"level":level});
+        let mut empty = q.clone();
+        empty["params"]["wind"]
+            .as_object_mut()
+            .unwrap()
+            .remove("form");
+        let limited = ok(&mut e, q.clone());
+        assert_eq!(limited["search"]["personal"]["C"]["previous_hands"], 0);
+        assert_eq!(limited, ok(&mut e, empty));
+    }
+}
+
+#[test]
+fn personal_history_rejects_impossible_or_private_evidence() {
+    let mut e = Engine::play();
+    for (pointer, bad) in [
+        ("/hands", json!(0)),
+        ("/hands", json!(2)),
+        ("/seats/2/chi", json!(5)),
+        ("/seats/2/discards", json!(137)),
+        ("/seats/2/outer", json!(u32::MAX)),
+        ("/seats/2", json!([0, 0, 0, 0, 0])),
+        (
+            "/seats/2",
+            json!({"chi":0, "peng":0, "discards":1, "outer":1, "jiang":1}),
+        ),
+        (
+            "/seats/2",
+            json!({"chi":0, "peng":0, "discards":0, "outer":0, "jiang":0, "level":1}),
+        ),
+    ] {
+        let mut q = personal("personal-only-l5");
+        *q["params"]["wind"]["form"]["personal"]
+            .pointer_mut(pointer)
+            .unwrap() = bad;
+        assert_eq!(e.request(q)["error"]["code"], "INVALID_PARAMS", "{pointer}");
+    }
+}

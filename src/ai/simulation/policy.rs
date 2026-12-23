@@ -38,7 +38,9 @@ impl Budget {
             || !(1..=256).contains(&self.max_steps)
             || self.samples * self.max_steps * self.candidates > MAX_WORK
         {
-            return Err("L4 预算须为 2 至 5 个候选、2 至 64 个样本、1 至 256 步，乘积不超过 32768");
+            return Err(
+                "L4、L5 预算须为 2 至 5 个候选、2 至 64 个样本、1 至 256 步，乘积不超过 32768",
+            );
         }
         Ok(())
     }
@@ -59,6 +61,8 @@ pub struct Search {
     pub inference: Option<Seats<Signal>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opponents: Option<Seats<super::opponents::Mix>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal: Option<Seats<super::personal::Habits>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) wind: Option<super::placement::Decision>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,6 +102,9 @@ pub(in crate::ai) fn evaluate(
     wind: Option<crate::ai::WindContext>,
     reference: Option<[crate::ai::Strategy; 3]>,
 ) -> Result<Option<Search>> {
+    // L5 v1 共用已验证的 L4 v9 搜索流程，独立校准每个对手的模拟选牌。
+    let personalized = profile.strategy == crate::ai::Strategy::Personalized;
+    let version = if personalized { 9 } else { profile.version };
     let budget = profile.budget;
     budget.validate().map_err(invalid)?;
     if rows.len() < 2 || input.legal_actions.contains(&Action::Hu) {
@@ -117,6 +124,7 @@ pub(in crate::ai) fn evaluate(
     let mut search = Search {
         inference: None,
         opponents: None,
+        personal: None,
         wind: None,
         stability: None,
         defense: None,
@@ -139,9 +147,10 @@ pub(in crate::ai) fn evaluate(
     let sample_seed = tiles::derive_seed(&tiles::derive_seed(bot_seed, u64::MAX - 4)?, stream)?;
     let mut config = Config {
         mix: None,
+        personal: None,
         lineups: Vec::new(),
         sample_seed,
-        sampling: if profile.version >= 3 {
+        sampling: if version >= 3 {
             Sampling::Inferred
         } else {
             Sampling::Uniform
@@ -149,8 +158,8 @@ pub(in crate::ai) fn evaluate(
         sample_offset: 0,
         samples: budget.samples,
         max_steps: budget.max_steps,
-        profile: Player::for_search(profile.version, profile.perception),
-        opponents: [Player::for_search(profile.version, Perception::FULL); 3],
+        profile: Player::for_search(version, profile.perception),
+        opponents: [Player::for_search(version, Perception::FULL); 3],
         summary_only: true,
     };
     let sampler = match Sampler::observed(input, profile.perception, config.sampling) {
@@ -161,18 +170,34 @@ pub(in crate::ai) fn evaluate(
         Err(e) => return Err(e),
     };
     search.inference = sampler.signals().cloned();
-    if profile.version >= 6 {
+    if version >= 6 {
         search.opponents = Some(config.stratify(
             input,
             profile.perception,
             wind.and_then(|w| w.form),
-            profile.version,
+            version,
         )?);
-    } else if profile.version == 5 {
+    } else if version == 5 {
         search.opponents =
             config.set_models(input.seat, profile.perception, sampler.signals(), reference);
     }
-    let defense = if profile.version >= 9 {
+    if personalized {
+        let habits = super::personal::estimate(
+            input,
+            profile.perception,
+            wind.and_then(|w| w.form),
+            search.opponents.as_ref().unwrap(),
+        );
+        config.personal = Some(
+            habits
+                .iter()
+                .filter(|(_, h)| h.weights != super::personal::Weights::NEUTRAL)
+                .map(|(&s, h)| (s, h.weights))
+                .collect(),
+        );
+        search.personal = Some(habits);
+    }
+    let defense = if version >= 9 {
         defense::Plan::prepare(
             input,
             rows,
@@ -183,7 +208,7 @@ pub(in crate::ai) fn evaluate(
         None
     };
     let actions: Vec<_> = shortlist.iter().map(|&i| rows[i].action.clone()).collect();
-    let review = profile.version >= 7;
+    let review = version >= 7;
     let split = if review {
         budget.samples / 2
     } else {
@@ -210,7 +235,7 @@ pub(in crate::ai) fn evaluate(
         failures.extend(errors);
     }
     if let Some(failure) = failures.first() {
-        let mut err = crate::error("SIMULATION_FAILED", "L4 模拟执行失败，无法比较候选");
+        let mut err = crate::error("SIMULATION_FAILED", "模拟执行失败，无法比较候选");
         err["details"] = failure.clone();
         return Err(err);
     }
@@ -227,7 +252,7 @@ pub(in crate::ai) fn evaluate(
     if search.complete_samples < trials.len() {
         return Ok(Some(search.fallback(rows, "step_limit")));
     }
-    if profile.version >= 3 && input.position.rules.dealer_continues {
+    if version >= 3 && input.position.rules.dealer_continues {
         let dealer = input.position.dealer.expect("采样已检查庄家");
         let (count, complete) = super::repeat_deals(
             &mut trials,

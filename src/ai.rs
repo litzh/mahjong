@@ -28,9 +28,14 @@ pub enum Strategy {
     Heuristic,
     Intermediate,
     MonteCarlo,
+    Personalized,
 }
 
 impl Strategy {
+    pub(crate) fn searches(self) -> bool {
+        matches!(self, Self::MonteCarlo | Self::Personalized)
+    }
+
     fn latest_version(self) -> u32 {
         match self {
             Self::MonteCarlo => 9,
@@ -105,11 +110,12 @@ impl TryFrom<Preset> for Profile {
             2 => Strategy::Heuristic,
             3 => Strategy::Intermediate,
             4 => Strategy::MonteCarlo,
-            _ => return Err("仅支持 L0 至 L4"),
+            5 => Strategy::Personalized,
+            _ => return Err("仅支持 L0 至 L5"),
         };
         if let Some(budget) = p.budget {
-            if strategy != Strategy::MonteCarlo {
-                return Err("仅 L4 支持模拟预算");
+            if !strategy.searches() {
+                return Err("仅 L4 和 L5 支持模拟预算");
             }
             budget.validate()?;
         }
@@ -144,9 +150,10 @@ impl From<Profile> for Preset {
                 Strategy::Heuristic => 2,
                 Strategy::Intermediate => 3,
                 Strategy::MonteCarlo => 4,
+                Strategy::Personalized => 5,
             },
             strategy: Some(strategy.algorithm()),
-            budget: (strategy == Strategy::MonteCarlo).then_some(budget),
+            budget: strategy.searches().then_some(budget),
             style: balanced(),
             version: Some(version),
             perception,
@@ -292,7 +299,7 @@ impl Profile {
         }
         if matches!(
             self.strategy.algorithm(),
-            Strategy::Heuristic | Strategy::MonteCarlo
+            Strategy::Heuristic | Strategy::MonteCarlo | Strategy::Personalized
         ) && p.wall_left.is_none()
             && heuristic::needs_wall(p, s, actions)?
         {
@@ -309,7 +316,7 @@ impl Profile {
         self.evaluate_seeded(input, "0")
     }
 
-    /// L4 从机器人种子派生独立的采样流。其余策略只在 select 时使用种子。
+    /// L4、L5 从机器人种子派生独立的采样流。其余策略只在 select 时使用种子。
     pub fn evaluate_seeded(self, input: &DecisionInput<'_>, bot_seed: &str) -> Result<Evaluation> {
         self.evaluate_with_wind(input, bot_seed, None)
     }
@@ -349,7 +356,7 @@ impl Profile {
             .collect();
         let mut search = None;
         match self.strategy {
-            Strategy::MonteCarlo => {
+            Strategy::MonteCarlo | Strategy::Personalized => {
                 heuristic::evaluate(&observed, &mut candidates, true)?;
                 search = simulation::policy::evaluate(
                     self,
@@ -357,7 +364,7 @@ impl Profile {
                     &mut candidates,
                     input.rev,
                     bot_seed,
-                    wind.filter(|_| self.version >= 4),
+                    wind.filter(|_| self.strategy == Strategy::Personalized || self.version >= 4),
                     reference,
                 )?;
             }
@@ -415,9 +422,11 @@ impl Evaluation {
 }
 
 pub(crate) fn choose(seed: &str, rev: u64, seat: Seat, count: usize) -> Result<Option<usize>> {
-    let stream = rev
-        .checked_mul(4)
+    tiles::choose(seed, decision_stream(rev, seat)?, count)
+}
+
+fn decision_stream(rev: u64, seat: Seat) -> Result<u64> {
+    rev.checked_mul(4)
         .and_then(|n| n.checked_add(1 + seat.index() as u64))
-        .ok_or_else(|| invalid("版本超出随机流范围"))?;
-    tiles::choose(seed, stream, count)
+        .ok_or_else(|| invalid("版本超出随机流范围"))
 }

@@ -232,9 +232,7 @@ impl Table {
         );
         let deal = next.deal().next(next.config.rules, &hand)?;
         if next.config.match_mode == MatchMode::OneWind {
-            hand.set_readings(ai::simulation::strength::completed(
-                &self.game.position(None),
-            ));
+            hand.observe(&self.game.position(None));
             let mut progress = next.progress()?;
             progress.record(next.config.rules, &hand)?;
             if progress.finished() {
@@ -337,7 +335,7 @@ impl Table {
             .wind_context(self.session.progress()?.context())
             .map(Some)
     }
-    // 只在用户切换到 L4 时运行。复盘时即使允许亮手，也重新投影真人视角。
+    // 只在用户切换到 L4 或 L5 时运行。复盘时即使允许亮手，也重新投影真人视角。
     pub fn advice_l4(&self) -> Result<Value> {
         self.advice_l4_with_version(None)
     }
@@ -346,6 +344,12 @@ impl Table {
         if let Some(v) = version {
             profile.version = v;
         }
+        self.advice_search(profile)
+    }
+    pub fn advice_l5(&self) -> Result<Value> {
+        self.advice_search(ai::Profile::new(Policy::Personalized))
+    }
+    fn advice_search(&self, profile: ai::Profile) -> Result<Value> {
         let human = self.session.config.human;
         if self.ended() || !Self::waits_for_player(&self.game.legal(human)) {
             return Ok(Value::Null);

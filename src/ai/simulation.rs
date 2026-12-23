@@ -3,6 +3,7 @@ mod behavior;
 mod defense;
 mod estimate;
 pub(in crate::ai) mod opponents;
+pub(crate) mod personal;
 mod placement;
 pub(crate) mod policy;
 mod stability;
@@ -19,7 +20,7 @@ use serde_json::json;
 
 const PLAY_STREAM: u64 = 0x504c_4159_0000_0000;
 const MAX_WORK: usize = 32_768;
-// 模拟模型只能在假设局面中行动，不作为正式策略等级，也不能再次启动 L4。
+// 模拟模型只能在假设局面中行动，不作为正式策略等级，也不能再次启动 L4 或 L5。
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Model {
@@ -57,30 +58,41 @@ impl Player {
         }
     }
 
-    fn choose(self, game: &Game, seat: Seat, seed: &str) -> Result<Action> {
-        match self {
-            Self::Policy(profile) => game
-                .evaluate(seat, profile, seed, None)?
-                .select(seed)?
-                .ok_or_else(|| error("NO_ACTION", "模拟玩家无可选动作")),
-            Self::Modeled { model, perception } => {
-                let actions = game.legal(seat);
-                if let [only] = actions.as_slice() {
-                    return Ok(only.clone());
-                }
-                behavior::choose(
-                    &super::DecisionInput {
-                        position: &game.position(Some(seat)),
-                        seat,
-                        rev: game.rev,
-                        legal_actions: &actions,
-                    },
-                    perception,
-                    seed,
-                    matches!(model, Model::Adaptive),
-                )
+    fn choose(
+        self,
+        game: &Game,
+        seat: Seat,
+        seed: &str,
+        personal: Option<personal::Weights>,
+    ) -> Result<Action> {
+        let (model, perception) = match self {
+            Self::Policy(p) if personal.is_some() && p.strategy == Strategy::Basic => {
+                (None, p.perception)
             }
+            Self::Modeled { model, perception } => (Some(model), perception),
+            Self::Policy(profile) => {
+                return game
+                    .evaluate(seat, profile, seed, None)?
+                    .select(seed)?
+                    .ok_or_else(|| error("NO_ACTION", "模拟玩家无可选动作"));
+            }
+        };
+        let actions = game.legal(seat);
+        if let [only] = actions.as_slice() {
+            return Ok(only.clone());
         }
+        behavior::choose(
+            &super::DecisionInput {
+                position: &game.position(Some(seat)),
+                seat,
+                rev: game.rev,
+                legal_actions: &actions,
+            },
+            perception,
+            seed,
+            model,
+            personal,
+        )
     }
 }
 
@@ -112,6 +124,8 @@ pub(crate) struct Config {
     #[serde(skip)]
     mix: Option<[opponents::Mix; 3]>,
     #[serde(skip)]
+    personal: Option<Seats<personal::Weights>>,
+    #[serde(skip)]
     lineups: Vec<[Player; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     summary_only: bool,
@@ -120,10 +134,11 @@ pub(crate) struct Config {
 impl Config {
     fn validate(&self) -> Result<()> {
         tiles::validate_seed(&self.sample_seed)?;
-        if std::iter::once(&self.profile).chain(&self.opponents).any(
-            |p| matches!(p, Player::Policy(profile) if profile.strategy == Strategy::MonteCarlo),
-        ) {
-            return Err(invalid("模拟续局只支持 L0 至 L3，不能嵌套 L4 搜索"));
+        if std::iter::once(&self.profile)
+            .chain(&self.opponents)
+            .any(|p| matches!(p, Player::Policy(profile) if profile.strategy.searches()))
+        {
+            return Err(invalid("模拟续局只支持 L0 至 L3，不能嵌套 L4 或 L5 搜索"));
         }
         if !(1..=256).contains(&self.samples) || !(1..=256).contains(&self.max_steps) {
             return Err(invalid("samples 和 max_steps 均须为 1 至 256"));
@@ -186,6 +201,7 @@ impl Sample {
 struct Trial<'a> {
     seat: Seat,
     players: &'a Seats<Player>,
+    personal: Option<&'a Seats<personal::Weights>>,
     max_steps: usize,
     bot_seed: String,
 }
@@ -202,7 +218,12 @@ impl Trial<'_> {
                     return Ok(action.clone());
                 }
                 // 只向该模拟玩家交付自己的视角。其余两家的响应不因提交顺序而变化。
-                self.players[&s].choose(g, s, &self.bot_seed)
+                self.players[&s].choose(
+                    g,
+                    s,
+                    &self.bot_seed,
+                    self.personal.and_then(|h| h.get(&s)).copied(),
+                )
             })?;
             if result["rejected"]
                 .as_object()
@@ -340,6 +361,7 @@ fn repeat_deals(
                 let trial = Trial {
                     seat,
                     players: &players,
+                    personal: config.personal.as_ref(),
                     max_steps: remaining.min(config.max_steps),
                     bot_seed: tiles::derive_seed(&config.sample_seed, BOT | index)?,
                 };
@@ -386,6 +408,7 @@ fn play_range(
             let trial = Trial {
                 seat,
                 players: &players,
+                personal: config.personal.as_ref(),
                 max_steps: config.max_steps,
                 bot_seed: tiles::derive_seed(&config.sample_seed, PLAY_STREAM | u64::from(index))?,
             };

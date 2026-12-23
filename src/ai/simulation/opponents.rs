@@ -66,7 +66,7 @@ pub(super) fn proxy(level: Strategy) -> Player {
         Strategy::Uniform => return Player::Policy(Profile::new(Strategy::Uniform)),
         Strategy::Basic => return basic(),
         Strategy::Heuristic => Model::Shape,
-        Strategy::Intermediate | Strategy::MonteCarlo => Model::Adaptive,
+        Strategy::Intermediate | Strategy::MonteCarlo | Strategy::Personalized => Model::Adaptive,
     };
     Player::Modeled {
         model,

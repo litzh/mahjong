@@ -355,6 +355,7 @@ fn adaptive_players_can_be_mixed_without_losing_pairing_or_leaking_hands() {
     assert!(!mixed.to_string().contains("\"hands\""));
     assert_eq!(ok(&mut e, q.clone()), mixed);
     for bad in [
+        json!({"level":5}),
         json!({"model":"adaptive","level":1}),
         json!({"model":"adaptive","budget":{}}),
         json!({"model":"adaptive","perception":{"level":5}}),

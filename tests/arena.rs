@@ -28,7 +28,7 @@ fn study_only_and_invalid_experiments_fail_before_play() {
         ("ruleset", json!("unknown")),
         ("rules", json!({"pi_fan":3})),
         ("rules", Value::Null),
-        ("candidate", json!({"level":5})),
+        ("candidate", json!({"level":6})),
         ("baseline", json!({"level":2,"perception":{"level":5}})),
         ("opponents", json!([{"level":0},{"level":1}])),
         ("opponents", json!([{"level":1},{"level":1},[1]])),
@@ -45,6 +45,7 @@ fn study_only_and_invalid_experiments_fail_before_play() {
         ("known_levels", json!(true)),
         ("known_levels", json!(1)),
         ("baseline_current_hand_only", json!(true)),
+        ("baseline_without_personal_history", json!(true)),
         ("timing", json!(1)),
         ("records", json!("some")),
         ("game_id", json!("current")),
@@ -438,8 +439,23 @@ fn known_opponents_only_change_the_candidate_and_allow_first_divergence_replay()
 fn wind_history_only_affects_later_hands_and_first_difference_replays() {
     let mut q: Value =
         serde_json::from_str(include_str!("../examples/arena-history.jsonl")).unwrap();
-    let cfg = &mut q["params"];
-    cfg["wall_seeds"] = json!(["30301"]);
+    q["params"]["wall_seeds"] = json!(["30301"]);
+    verify_history(&mut q["params"], false);
+}
+
+#[test]
+#[ignore = "一风 L5 对照，单独移除基线目标座位的个人历史"]
+fn personal_history_control_keeps_strength_and_can_replay_the_first_difference() {
+    let mut q: Value = include_str!("../examples/arena-personal.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|request| request["id"] == "personal-only")
+        .unwrap();
+    q["params"]["wall_seeds"] = json!(["68001"]);
+    verify_history(&mut q["params"], true);
+}
+
+fn verify_history(cfg: &mut Value, personal_only: bool) {
     cfg["timing"] = json!(false);
     let result = arena::run(cfg).unwrap();
     assert_eq!(result["status"], "ok");
@@ -454,7 +470,18 @@ fn wind_history_only_affects_later_hands_and_first_difference_replays() {
             diff["wind"]["rotations"],
             diff["baseline_wind"]["rotations"]
         );
-        assert!(diff["baseline_wind"].get("form").is_none());
+        if personal_only {
+            let mut wind = diff["wind"].clone();
+            let removed = wind["form"]
+                .as_object_mut()
+                .unwrap()
+                .remove("personal")
+                .unwrap();
+            assert_eq!(removed["hands"], hand - 1);
+            assert_eq!(wind, diff["baseline_wind"]);
+        } else {
+            assert!(diff["baseline_wind"].get("form").is_none());
+        }
         let id = pair["candidate"]["rounds"][hand as usize - 1]["id"]
             .as_str()
             .unwrap();
@@ -511,4 +538,32 @@ fn v7_counts_only_target_reviews_and_reconciles_the_simulation_budget() {
     assert_eq!(n("samples"), n("sample_limit") - 2 * n("early_stops"));
     assert_eq!(n("proposals"), n("blocked") + n("changes"));
     assert_eq!(s["quality"]["simulations"], 2 * n("samples"));
+}
+
+#[test]
+fn l5_self_play_is_reproducible_and_does_not_learn_between_free_games() {
+    let profile = json!({"level":5,"budget":{"samples":2,"candidates":2}});
+    let mut q = json!({
+        "ruleset":RULESET, "candidate":profile, "baseline":profile,
+        "opponents":[profile,profile,profile], "wall_seeds":["63001"],
+        "bot_seed":"63901", "records":"none"
+    });
+    let report = arena::run(&q).unwrap();
+    assert_eq!(report["status"], "ok");
+    let s = &report["summary"];
+    assert_eq!(s["quality"]["verified_replays"], 8);
+    assert_eq!(s["quality"]["diverging_pairs"], 0);
+    assert_eq!(s["candidate"], s["baseline"]);
+    let stats = &s["candidate"]["stability"];
+    assert_eq!(
+        stats["personal_reads"],
+        3 * stats["searches"].as_u64().unwrap()
+    );
+    assert!(stats["personal_adjusted"].as_u64().unwrap() > 0);
+    assert!(stats.get("personal_history").is_none());
+    q["baseline_without_personal_history"] = json!(true);
+    assert_eq!(arena::run(&q).unwrap_err()["code"], "INVALID_PARAMS");
+    q["match_mode"] = json!("one_wind");
+    q["baseline_current_hand_only"] = json!(true);
+    assert_eq!(arena::run(&q).unwrap_err()["code"], "INVALID_PARAMS");
 }

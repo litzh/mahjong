@@ -200,7 +200,9 @@ fn invalid_configuration_never_falls_back() {
     for profile in [
         json!([1]),
         json!({"level":1,"strategy":null}),
-        json!({"level":5}),
+        json!({"level":6}),
+        json!({"level":5,"version":2}),
+        json!({"level":5,"strategy":"monte_carlo"}),
         json!({"level":4,"strategy":"heuristic"}),
         json!({"level":3,"strategy":"basic"}),
         json!({"level":1,"strategy":"uniform"}),

@@ -24,7 +24,7 @@
 | `game.create`、`game.view`、`game.events` | 开局、按视角读取 | 两种模式 |
 | `game.act`、`game.resolve` | 单人行动、一次裁决三家响应 | 两种模式，仅上层写入 |
 | `game.random_action` | 为指定座位抽取一个合法动作，供补位和测试 | 两种模式，只读该座位的动作列表 |
-| [`ai.decide`、`ai.evaluate`](#ai) | 取策略动作或查看候选分布，支持 L0 至 L4 | 两种模式，只读。独立评估无需开局 |
+| [`ai.decide`、`ai.evaluate`](#ai) | 取策略动作或查看候选分布，支持 L0 至 L5 | 两种模式，只读。独立评估无需开局 |
 | [`ai.simulate`](#simulation) | 从本人视角采样未知牌，按配对模拟的平均净分排序 | 仅研究模式，只读。可用独立局面 |
 | `validate.position`、`validate.history` | 校验局面或事件 | 两种模式，只读请求内的数据 |
 | `analysis.counts`、`analysis.waits`、`analysis.discards`、`analysis.hu`、`analysis.shanten` | 算牌、分来源听牌、舍牌比较、判和解释、向听数与进张 | 两种模式，只读请求内的数据 |
@@ -169,18 +169,19 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 | `ai.evaluate` 对局 | 同上 | `wind` | 全部合法动作的评价，`scope:"all"` |
 | `ai.evaluate` 独立 | `position,actions,profile,bot_seed` | `rev` 默认 0、本人可见的 `events`、`wind` | 仅比较给定动作，`scope:"subset"`，不抽取动作 |
 
-`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`。`style` 仅支持 `balanced`。L0 至 L3 的 `version` 为 1，L4 支持 1 至 9。省略版本时使用第 4 版，第 5 至 9 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
+`profile` 传 `{"level":0}` 选择完全随机，传 `{"level":1}` 选择基础随机，传 `{"level":2}` 选择初级 AI，传 `{"level":3}` 选择中级 AI，传 `{"level":4}` 选择高级 AI，传 `{"level":5}` 选择对手建模。可选的 `strategy` 对 L0 为 `uniform`，L1 为 `basic`，L2 和 L3 均为 `heuristic`，L4 为 `monte_carlo`，L5 为 `personalized`。`style` 仅支持 `balanced`。L0 至 L3 和 L5 的 `version` 为 1，L4 支持 1 至 9。L4 省略版本时使用第 4 版，第 5 至 9 版的分家模拟需要显式指定版本。不支持的策略、参数或组合返回 `INVALID_PARAMS`。`bot_seed` 与 `game.random_action` 的十进制种子格式一致。L0 在同一局面、座位和种子下与它选择相同。L0 至 L3 评价时只校验种子。L4、L5 按机器人种子、座位和 `rev` 派生采样流。相同输入下，先查评价或开关解释都不改变决策。
 
 全求人计番与承包分别处理。四组明开、单钓点炮和时默认在 `patterns` 和 `items` 中列出 `quan_qiu_ren`。按自摸计的抢杠及其他自摸没有全求人。关闭 `quan_qiu_ren_da_hu` 只取消该番种。全求人本身不放宽将牌限制。仅点炮张为二五八时检查出牌前全将豁免，按点炮算的抢杠同理。若独立分析缺少当时手牌，`missing` 中的 `quan_qiu_ren_exemption` 表示豁免未知。这个名称仅用于缺失提示和旧谱兼容，新局不接受该配置。抢杠和全求人同时触发时，`liability` 同一座位可有两条原因，实际按一人分摊。详见[规则配置](规则配置.md)。
 
-第 6 版起，清一色第四口仍同色，履行当次下雨义务的普通二五八点炮时，和牌结算项增加 `rain_exempt`，值为点炮座位。该座位不列入本次 `quan_qiu_ren` 承包，其他责任和计番不变。第三口供牌者、时限已过或加杠被抢均不适用。L3、L4 的 `RAIN_EXEMPTION` 表示对相应清一色单钓者的全求人承包可豁免，仍可能点炮。
+第 6 版起，清一色第四口仍同色，履行当次下雨义务的普通二五八点炮时，和牌结算项增加 `rain_exempt`，值为点炮座位。该座位不列入本次 `quan_qiu_ren` 承包，其他责任和计番不变。第三口供牌者、时限已过或加杠被抢均不适用。L3 至 L5 的 `RAIN_EXEMPTION` 表示对相应清一色单钓者的全求人承包可豁免，仍可能点炮。
 
 **一风积分**通过可选的 `wind` 对象传入。独立评估与实局决策都使用**当前决策时刻**的积分。参见[相同手牌的三组请求](../examples/l4-placement.jsonl)。
 
 - `rotations` 是已交庄次数，整数 0 至 15。连庄不增加，末庄填 15。
 - `scores` 是 A、B、C、D 四家的累计净分，包含本副已结算的七皮与十杠。每项为 `{num,den}`，分母为 1、2、3 或 6，四家之和为零。每家绝对值最多 10¹² 个六分之一分。格式或范围错误返回 `INVALID_PARAMS`。
-- 第 6 至 9 版可选 `wind.form`。其 `hands` 为已记录的副数，取 1 至 1000000。另一个必填字段 `logits` 为 A、B、C、D 顺序的四个整数对，每对分别记录相对 L3 的 L1、L2 对数几率，按 16 倍缩放，取 −96 至 96。可选 `logits_v8` 使用相同格式和范围，第 8、9 版读取。两份历史分别累积，相同时省略 `logits_v8`。缺少该字段时第 8、9 版沿用 `logits`。只能依据本风此前已结束各副的公开行为生成，具体算法见[行为摘要](AI设计.md#strength-results)。整风评测与 Web 自动维护。独立复算可直接使用 `first_difference.wind`，省略摘要时只参考本副。前 5 版和无法记住完整牌河前缀的配置忽略摘要。
-- `wind` 只供这一次决策使用，不写入牌局。独立牌谱没有整风历史，复算时应提供同一版本的公开积分。第 4 至 9 版缺少 `wind` 时不做名次评价。前 3 版忽略合法的积分输入。该字段不改变合法动作、暗手采样和实际结算。
+- L4 第 6 至 9 版和 L5 可选 `wind.form`。其 `hands` 为已记录的副数，取 1 至 1000000。另一个必填字段 `logits` 为 A、B、C、D 顺序的四个整数对，每对分别记录相对 L3 的 L1、L2 对数几率，按 16 倍缩放，取 −96 至 96。可选 `logits_v8` 使用相同格式和范围，L4 第 8、9 版和 L5 读取。两份历史分别累积，相同时省略 `logits_v8`。缺少该字段时L4 第 8、9 版和 L5 沿用 `logits`。只能依据本风此前已结束各副的公开行为生成，具体算法见[行为摘要](AI设计.md#strength-results)。整风评测与 Web 自动维护。独立复算可直接使用 `first_difference.wind`，省略摘要时只参考本副。L4 前 5 版和无法记住完整牌河前缀的配置忽略摘要。
+- L5 可额外读取 `wind.form.personal`，结构为 `{hands,seats}`。其中 `hands` 为有个人记录的副数，取 1 至 `form.hands`。旧档中未记录的副不计入。按 A、B、C、D 顺序给出四项 `seats`，每项必填五个非负整数。吃记为 `chi`，碰、点杠和加杠合计为 `peng`，一组只计一次。未被认领的牌河张数为 `discards`，其中幺九和字牌合计为 `outer`，二五八为 `jiang`。每家 `chi + peng ≤ 4 × hands`，`outer + jiang ≤ discards ≤ 136 × hands`。不得混入实际等级、手牌或响应意向。
+- `wind` 只供这一次决策使用，不写入牌局。独立牌谱没有整风历史，复算时应提供同一版本的公开积分。L4 第 4 至 9 版和 L5 缺少 `wind` 时不做名次评价。前 3 版忽略合法的积分输入。该字段不改变合法动作、暗手采样和实际结算。
 
 **感知设置**通过 `profile.perception` 传入。`{"level":2,"perception":{"level":1}}` 表示 L2 策略、M1 感知。内层 `level` 支持整数 0 至 4，见[感知预设](AI设计.md#perception)。也可以省略内层 `level`，按下表自定义，未提供的维度采用 M4。预设与自定义字段不能混用。
 
@@ -203,9 +204,9 @@ P31 中北风可用 3 张、红中 4 张。P34 中北风可用 4 张、红中 3 
 - L1 行牌按 `REPLACE_PI` 补皮、`PUSH_PI` 推金、`RAIN` 下雨、`PLAY_PI` 打皮、`ORDINARY` 普通动作、`KEEP_LAI` 尽量留癞的顺序，取最优一档等概率选择，其余概率为零。
 - L2 有和必和，`WIN` 候选附带 `win` 判和解释，其余记作 `SKIP_FOR_WIN`。只能过时记作 `ONLY_ACTION`。其他局面按[评分规则](AI设计.md#l2)比较，入选项按权重抽取，落选项保留评分并标记 `BELOW_CUTOFF`。选中概率仅描述策略抽样。
 - L3 同样优先和牌，只有过时直接过。评分后选择第一项最高分动作，概率为 1。其他动作概率为 0，保留解释。详见 [L3 评分与攻防](AI设计.md#l3)和[可执行示例](../examples/l3.jsonl)。
-- [L4](#l4) 先按 L3 评分筛选，再用配对模拟决定是否改选。最终选择的概率为 1。
+- [L4 和 L5](#l4) 先按 L3 评分筛选，再用配对模拟决定是否改选。最终选择的概率为 1。
 
-L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../examples/ai.jsonl)。
+L2 至 L5 有评分时还会返回以下字段，见[可执行示例](../examples/ai.jsonl)。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -215,17 +216,19 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 | `facts.follow_up` | 吃碰生效后用于估值的最佳后续动作，其余为 `null`。实际行动需重新决策 |
 | `facts.replacement` | 需要补牌时含未见总数 `pool`、可缩短普通正向听数的张数 `improving`、可立即杠上花的张数 `winning`（未知为 `null`）、补后墙余 `wall_after`。两类张数可能重叠，未见总数包含他家暗牌。其余动作此字段为 `null` |
 | `facts.missing` | 未提供或不完整的公开信息。按已知信息统计，未见张数仅为上界 |
-| `facts.tactics.routes` | L3、L4。与向听分析相同的 258 将、碰碰和、清一色等路线距离 |
-| `facts.tactics.waits[]` | L3、L4。普通零向听时，每种未见进张一项，含 `tile,unseen,by_source`。每个来源按判和器给出 `can_hu`、可判定的番种和逐家番数。能计番时附 `shortfall_by_seat`，即各家距 6 番的缺口。可和时附和牌所得 `win_gain`，结算依据不足为 `null`。补牌估计另见 `replacement` |
-| `facts.tactics.hard_draw_shortfall` | L3、L4。假设为小和硬自摸，各对手距 6 番的缺口，无法计算的项为 `null`。实际来牌看分来源判断 |
-| `facts.tactics.stance,threats` | L3、L4。攻防取向 `attack,balanced,defend`。按已开口对手给出同门信号、记得的同牌弃牌、第三口供牌风险、全求人承包风险、帮对手补番及 `risk_points`。四口明示且有舍牌或加杠时，`possible_win:false` 表示已排除该家和这张牌，`true` 表示仍有可能，未检查为 `null`。风险评分不代表真实过水状态、概率或扣款 |
+| `facts.tactics.routes` | L3 至 L5。与向听分析相同的 258 将、碰碰和、清一色等路线距离 |
+| `facts.tactics.waits[]` | L3 至 L5。普通零向听时，每种未见进张一项，含 `tile,unseen,by_source`。每个来源按判和器给出 `can_hu`、可判定的番种和逐家番数。能计番时附 `shortfall_by_seat`，即各家距 6 番的缺口。可和时附和牌所得 `win_gain`，结算依据不足为 `null`。补牌估计另见 `replacement` |
+| `facts.tactics.hard_draw_shortfall` | L3 至 L5。假设为小和硬自摸，各对手距 6 番的缺口，无法计算的项为 `null`。实际来牌看分来源判断 |
+| `facts.tactics.stance,threats` | L3 至 L5。攻防取向 `attack,balanced,defend`。按已开口对手给出同门信号、记得的同牌弃牌、第三口供牌风险、全求人承包风险、帮对手补番及 `risk_points`。四口明示且有舍牌或加杠时，`possible_win:false` 表示已排除该家和这张牌，`true` 表示仍有可能，未检查为 `null`。风险评分不代表真实过水状态、概率或扣款 |
 
-独立评估用 `position.viewer` 指定本人，按当前阶段填写 `actor` 或 `pending`，手牌与牌组要求见第 5 节。`actions` 是非空、无重复的动作列表，仅在其中归一化。禁止混入对局参数、他家暗杠牌面、私有摸牌和未公开的响应。可见历史以当前局面为终点，显式传 `rev` 时不接受之后的事件。当前策略只依赖局面和候选，不从历史补全未知信息。非法候选返回 `INVALID_PARAMS`，局面矛盾按校验接口报错。缺少关键证据时返回 `status:"unknown"`、`missing` 和空候选列表。例如准备补牌时需要 `wall_left`，L2 至 L4 在吃碰后可补牌或留皮责任取决于墙余时也需要该字段。
+独立评估用 `position.viewer` 指定本人，按当前阶段填写 `actor` 或 `pending`，手牌与牌组要求见第 5 节。`actions` 是非空、无重复的动作列表，仅在其中归一化。禁止混入对局参数、他家暗杠牌面、私有摸牌和未公开的响应。可见历史以当前局面为终点，显式传 `rev` 时不接受之后的事件。当前策略可使用局面、候选与显式传入的比赛摘要，不从事件历史补全未知信息。非法候选返回 `INVALID_PARAMS`，局面矛盾按校验接口报错。缺少关键证据时返回 `status:"unknown"`、`missing` 和空候选列表。例如准备补牌时需要 `wall_left`，L2 至 L5 在吃碰后可补牌或留皮责任取决于墙余时也需要该字段。
 
 <a id="l4"></a>
-#### L4 的预算与决策依据
+#### L4 与 L5 的预算与决策依据
 
-只有 L4 接受可选的 `profile.budget` 对象。传 `{"level":4,"budget":{"samples":4}}` 只改组数，其余字段采用默认值。响应和牌桌存档会展开预算。三项均为整数，乘积不得超过 32768。
+L5 v1 沿用 L4 第 9 版的预算、候选、持牌推断、分家模拟、攻防复核和比赛评价。下文第 9 版的字段及限制均适用于 L5，另增加 [个人打法](AI设计.md#personal)。[六个请求示例](../examples/l5.jsonl)可复算两处决策分歧。
+
+L4 和 L5 接受可选的 `profile.budget` 对象。传 `{"level":4,"budget":{"samples":4}}` 只改组数，其余字段采用默认值。响应和牌桌存档会展开预算。三项均为整数，乘积不得超过 32768。
 
 | 字段 | 默认 | 范围 | 含义 |
 | --- | ---: | --- | --- |
@@ -244,6 +247,8 @@ L2 至 L4 有评分时还会返回以下字段，见[可执行示例](../example
 | `search.opponents?` | 第 5 版普通决策建好采样器后返回三名对手的打法权重。每家含 `opening_discards`（可用的牌河前缀张数，0 至 3）和三个整数权重 `basic,shape,adaptive`。各自除以三项之和得到抽取概率。没有可用前缀时三项均为 1 |
 | `search.opponents?` 第 6 至 9 版 | `opening_discards` 为使用的牌河前缀张数（0 至 7）。`basic,shape,adaptive` 为实际分配给基础、牌形和攻防的模拟组数，第 6 版合计为 `budget.samples`，第 7 至 9 版合计为实际执行组数，提前结束时也按实列出 |
 | `search.opponents[座位].evidence` | 第 6 至 9 版提供 `chi,peng,kong`（吃、碰含加杠、点杠次数）、`links`（可能拆搭的连续牌对数）、`previous_hands`（使用的历史副数）以及 `likelihood`（L1、L2、L3 相对权重，除以三项之和得到概率）。不包含真实等级或其他座位暗牌 |
+| `search.personal?` | 仅 L5 建好采样器后提供。以三家对手的座位为键。每家含 `current`、`previous` 两组公开计数（格式同 `personal.seats` 的单项）、`previous_hands` 及 `random_guard`。无可用历史时此前计数与副数均为 0 |
+| `search.personal[座位].weights` | `chi,peng,outer,jiang` 分别调整吃、碰或点杠、弃幺九字和弃将。范围 50 至 200，100 表示不调整。仅在模拟中对同优先级已有权重的动作乘相应比例后重新归一化。触发随机保护时均为 100 |
 | `search.inference` | 第 3 至 9 版建好采样器后返回按座位分组的持牌推断线索。省略本人和没有线索的对手，空对象表示均匀分配 |
 | `search.stability?` | 第 7 至 9 版成功完成搜索后提供。含组数上限 `limit`、首批组数 `pilot_samples`、后批组数 `confirmation_samples`（为 0 表示提前结束），以及净分复核 `net`、名次复核 `placement` |
 | `search.defense?` | 第 9 版成功完成普通舍牌风险评估时提供。原始模拟复核后的动作 `before`、攻防复核后的动作 `selected`、是否改选 `changed`。一风赛随后还会考虑名次 |
@@ -296,7 +301,7 @@ cargo run --locked --release -- study < examples/simulation.jsonl
 | `sample_offset` | 首个样本编号，默认 0。最后一个编号不得超过 4294967295 |
 | `actions` | 可选，有序、非空且无重复的合法动作数组，省略则试跑全部合法动作 |
 | `max_steps` | 每个分支推进 1 至 256 步，默认 1。一次 `game.act` 或一次三家共同的 `game.resolve` 计为一步，含首步、自动摸牌及结算 |
-| `profile`、`opponents` | 本人后续策略和按下家、对家、上家排列的三个策略，格式同 3.3 节，默认全为 L1。支持 L0 至 L3、`{"model":"shape"}` 或 `{"model":"adaptive"}`，每家均可单独设置 `perception`，禁止嵌套 L4 搜索 |
+| `profile`、`opponents` | 本人后续策略和按下家、对家、上家排列的三个策略，格式同 3.3 节，默认全为 L1。支持 L0 至 L3、`{"model":"shape"}` 或 `{"model":"adaptive"}`，每家均可单独设置 `perception`，禁止嵌套 L4 或 L5 搜索 |
 | `summary_only` | 可选布尔值，默认 `false`。设为 `true` 时省略 `trials`，估计结果和失败信息保持不变 |
 
 `{"model":"shape"}` 使用基础规则优先级和成组价值，不额外追清一色或计算打出危险度。模拟专用的 `{"model":"adaptive"}` 使用与 L4 第 2 至 4 版相同的轻量打法，除 `model` 外仅接受 `perception`。例如 `opponents` 传 `[{"model":"adaptive","perception":{"level":2}},{"level":1},{"level":3}]`，下家按 M2 记忆用牌形攻防模型，对家用 L1，上家用 L3。省略 `profile` 时本人后续仍用 L1。直接调用 `ai.decide` 和 `arena.run` 请选择正式策略等级。[示例](../examples/simulation.jsonl)中 `sim` 和 `adaptive` 在同一批假设起点上比较两种续局打法。
@@ -592,7 +597,8 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 | --- | --- |
 | `ruleset`、`rules?` | 规则集固定为 `wuhan-2025-v0.4`。规则选项同开局，省略的项目按默认值展开，整批共用 |
 | `candidate`、`baseline` | 两个 [`profile`](#ai) 对象。每对只替换目标座位，可比较不同 L 等级、同一策略的不同感知设置，或完全相同的配置 |
-| `baseline_current_hand_only?` | 默认 false。设为 true 须使用一风赛和两个相同的 L4 第 6 版预设。只对基线目标位省略此前各副的行为摘要，仍提供完整积分与庄次。允许动作分歧 |
+| `baseline_current_hand_only?` | 默认 false。设为 true 须使用一风赛和两个相同的 L4 第 6 版或 L5 预设。只对基线目标位省略此前各副的行为摘要，仍提供完整积分与庄次。允许动作分歧 |
+| `baseline_without_personal_history?` | 默认 false。只支持一风赛的相同 L5 对照，与 `baseline_current_hand_only` 互斥。只对基线目标位移除 `wind.form.personal`，保留历史水平估计、积分和本副观察 |
 | `known_levels?` | 默认 false。设为 true 仅限 L4 第 5 版候选，把三个对手的等级映射为模拟打法。基线按原策略运行。此时即使两侧 profile 相同也允许出现决策分歧 |
 | `opponents` | 恰好三个 `profile` 对象，依次坐在目标座位的下家、对家、上家。目标为 C 时依次坐 D、A、B |
 | `wall_seeds`、`bot_seed` | 牌墙种子为非空、不重复的数组，机器人种子为单个值。均使用无前导零的 256 位无符号十进制字符串，允许 `"0"`。首副共用同一机器人种子，按 `rev` 和座位分流 |
@@ -603,13 +609,14 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 
 **已知等级离线对照**
 
-`known_levels:true` 只向候选传递三个策略档位。L0、L1 各用原策略，L2 用 `shape`，L3、L4 用 `adaptive`，不会递归启动 L4。真实对手的记忆配置、暗牌和牌墙均不提供给搜索。此时省略 `search.opponents`，其他采样与预算不变。参见[配对请求](../examples/arena-opponents.jsonl)。
+`known_levels:true` 只向候选传递三个策略档位。L0、L1 各用原策略，L2 用 `shape`，L3 至 L5 用 `adaptive`，不会递归启动搜索。真实对手的记忆配置、暗牌和牌墙均不提供给搜索。此时省略 `search.opponents`，其他采样与预算不变。参见[配对请求](../examples/arena-opponents.jsonl)。
 
 **复现与定位**
 
 - `config` 可原样用作下一次的 `params`，其中包含完整规则、策略和感知配置，省略感知即 M4。`versions` 给出引擎、策略、洗牌、牌谱和评测版本。`experiment_id` 依据版本与规范化配置生成，忽略请求编号、计时、并行度与留谱选项。复跑请同时保存版本和配置。
 - `seeds[]` 按输入顺序列出完整组的 `wall_seed,dealer,mean_delta,pairs`。每个配对含 `target,candidate,baseline,delta,first_difference`。两侧分别给出副编号 `id`、终局 `rev`、总决策数和目标座位决策数、和牌者、来源、金顶、净分 `net`、和牌项 `hu_delta`、责任和进度。单副分数及累计分为 `{num,den}`，均值与区间用小数。
-- 第 7 至 9 版的目标座位成功完成搜索时，单副 `search.stability` 和对应一侧的 `summary.candidate.stability` 或 `summary.baseline.stability` 会给出搜索次数 `searches`、提前结束次数 `early_stops`、实际与上限组数合计 `samples,sample_limit`（不含续副）、改选提议与未通过次数 `proposals,blocked`、风险上升与防守否决次数 `risk_checks,defense_blocks` 及最终偏离 L3 的次数 `changes`。净分与名次各计一次提议，最终动作每步只计一次。第 9 版另记攻防评估次数 `forecast_reviews` 和其中改变建议的次数 `forecast_changes`，为零时省略。回退另计。
+- L4 第 7 至 9 版和 L5 的目标座位成功完成搜索时，单副 `search.stability` 和对应一侧的 `summary.candidate.stability` 或 `summary.baseline.stability` 会给出搜索次数 `searches`、提前结束次数 `early_stops`、实际与上限组数合计 `samples,sample_limit`（不含续副）、改选提议与未通过次数 `proposals,blocked`、风险上升与防守否决次数 `risk_checks,defense_blocks` 及最终偏离 L3 的次数 `changes`。净分与名次各计一次提议，最终动作每步只计一次。第 9 版另记攻防评估次数 `forecast_reviews` 和其中改变建议的次数 `forecast_changes`，为零时省略。回退另计。
+- L5 在上述 `stability` 里另记 `personal_reads`（三家观察总次数）、`personal_adjusted`（至少一项权重改变）、`personal_guarded`（启用随机保护）和 `personal_history`（有此前各副记录），零值省略。后面三项按对手计次，不能直接推算改选次数。
 - `records[副编号]` 可直接用作 `replay.load` 的 `record`。`first_difference` 为两套策略首次选出不同动作时的 `{rev,seat,candidate,baseline}`，涵盖响应窗口中未胜出的意向，无分歧时为 `null`。这里的 `rev` 是**决策前**版本。用它作 `until_rev` 载入任一侧牌谱，再用同一个 `expect_rev`、座位和机器人种子分别调用两次 `ai.decide`。若 `known_levels:true`，候选侧改用 `arena.decide`，参数在 `ai.decide` 基础上增加必填的 `opponents`，直接传回 `config.opponents`。该方法仅供研究模式复算 L4 第 5 版。普通决策和策略配置不接受等级注入。[跨副对照](../examples/arena-history.jsonl)中，候选使用 `first_difference.wind`，基线使用 `first_difference.baseline_wind`。两者积分和庄次相同。可用[离线报告](../README.md#arena)生成请求。
 
 **一风赛的返回值**
@@ -617,7 +624,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 [一风样例](../examples/arena-wind.jsonl)中每个起始种子有四个配对，共八场。按实际副序派生后续牌墙和机器人种子。两侧分别沿用自己的庄家和上副和牌金顶，可能打完不同副数。累计积分从零开始，允许负分。
 
 - 每侧返回 `net,rank,standings,rounds`。前两项为目标座位整风净分与名次。`standings` 按净分降序列出四家的 `seat,rank,net`，同分并列。`rounds[]` 沿用单副明细，另含四家净分 `delta` 和开局参数 `deal`，后者含 `seed,bot_seed,dealer,previous_jin_ding`。
-- `first_difference` 有值时增加从 1 开始的 `hand` 、该副的 `bot_seed` 以及决策前的 `wind`。复算时取这一副的牌谱、机器人种子和公开积分。`representative` 按整风分差选配对，仅保留首次分歧所在的一副，完全相同时保留首副。
+- `first_difference` 有值时增加从 1 开始的 `hand` 、该副的 `bot_seed` 以及决策前的 `wind`。复算时取这一副的牌谱、机器人种子和公开积分。跨副历史对照须给基线传 `baseline_wind`，给候选传 `wind`。`representative` 按整风分差选配对，仅保留首次分歧所在的一副，完全相同时保留首副。
 - `summary.matches` 为两侧总场次，`games` 为实际总副数，`pairs` 为整风配对数。`paired.score_unit` 为 `one_wind`，配对净分差与区间均按整风计算。完整组另报 `paired.mean_rank_gain,rank_ci95,rank_evidence`，对每一对的基线名次减候选名次，按初始牌墙种子整组抽样。正值表示候选名次更靠前。
 - 两侧原有每副统计照常返回。另有 `wind`，含场次 `matches`、每风平均净分 `mean_net`、按名次计数的四项数组 `ranks`、平均名次 `mean_rank`、含并列的第一名比例 `first_rate`、独占第一次数 `sole_first`、该侧全桌连庄次数 `repeats` 以及目标座位的连金和反金次数 `lian_jin,fan_jin`。`placement_evaluations,placement_changes` 统计目标座位完成名次评估和据此改选的次数，逐副非零值也写入 `rounds[].search`。
 
@@ -626,7 +633,7 @@ R14 的三家原应付 40、60、60 分，B、C、D 平分后，`delta` 字段�
 - `summary.candidate` 和 `summary.baseline` 分别汇总目标座位的净分、庄闲拆分、荒庄、进攻、防守和进度。比率均按该侧参赛副数计算，平均和牌所得和责任损失只取对应事件的和牌结算项。进度采用未过滤的本人视角，时点取事件后的版本与本人累计舍牌数，单张杠不补计作舍牌。均值只含达成样本，未知与未达成分列。详见[评测指标](AI设计.md#evaluation)。
 - 单副评测有完整组时，`summary.paired.dian_pao_reduction` 和 `dian_pao_saved` 分别给出**基线减候选**的点炮率差和每副点炮支出差，正值表示改善。点炮率差乘 100 即百分点，点炮支出仅取本人放炮时的和牌项实付，未放炮记零。两者均含 `mean_delta,ci95,evidence,unit,samples,resamples`，整组抽样方式与净分差相同。一风赛双方副数可能不同，省略这两个单副配对指标。
 - `summary.paired.mean_delta` 是每个配对中候选减基线的平均净分差。按整组牌墙种子有放回抽样 2,000 次，取均值差的 2.5% 和 97.5% 分位数作为 `ci95`。完整组少于两组或存在失败时区间为 `null`。区间缺失或包含零时 `evidence` 为 `insufficient`，其余为 `positive_interval` 或 `negative_interval`。小样本的区间仅供调试。
-- `summary.quality` 汇总完整组的决策数、验证副数、出现分歧的配对数，以及失败组和异常分类。`simulations` 统计双方各副全部座位实际试跑的模拟分支数，`fallbacks` 统计 L4 回退到 L3 的次数。单副有模拟或回退时，在 `search` 中列出这两项。可选的 `timing` 分两侧记录目标座位从获取视角、评价到选定动作的耗时，按 `turn,claim,rob,hai_di` 分类。仅一个候选的决策单列 `forced`。每类含 `count,median_us,p95_us`，无样本的类别省略。
+- `summary.quality` 汇总完整组的决策数、验证副数、出现分歧的配对数，以及失败组和异常分类。`simulations` 统计双方各副全部座位实际试跑的模拟分支数，`fallbacks` 统计 L4 或 L5 回退到 L3 的次数。单副有模拟或回退时，在 `search` 中列出这两项。可选的 `timing` 分两侧记录目标座位从获取视角、评价到选定动作的耗时，按 `turn,claim,rob,hai_di` 分类。仅一个候选的决策单列 `forced`。每类含 `count,median_us,p95_us`，无样本的类别省略。
 - 输入错误返回 `INVALID_PARAMS`，在 `play` 调用返回 `FORBIDDEN`。实验内出错时检查 `result.status`。全部完成为 `ok`，部分完成为 `partial`，全部失败为 `failed`。同一种子的八副必须全部通过才计入汇总，无成功组时两侧统计为 `null`。`failures[]` 保留失败种子及原因，策略或动作错误另附目标位、实验侧、步骤、已尝试动作和失败前牌谱。不会换用备用策略。修复后使用原配置重跑，保持庄家安排不变。
 
 ## 9. 错误与业务结果
