@@ -25,6 +25,20 @@ use std::thread;
 const VERSION: u8 = 1;
 type Players = [Profile; 4];
 
+/// 复用 8.3 的第一轮小炮候选探测。后续实验独立配对，不使用同一批探测样本计分。
+#[cfg(feature = "training")]
+pub(crate) fn small_proposal(
+    input: &DecisionInput<'_>,
+    original: &Action,
+    seed: &str,
+) -> Result<Option<(Action, Option<Seat>)>> {
+    let eval = Profile::new(Strategy::Intermediate).evaluate(input)?;
+    let plan = defense::analyze(input, &eval, original, seed, defense::samples(), false)?;
+    Ok(plan
+        .and_then(|p| p.small_raw)
+        .map(|pick| (pick.action(), pick.target)))
+}
+
 fn validate(players: &Players) -> Result<()> {
     if players.iter().any(|p| {
         p.strategy != Strategy::Personalized
@@ -37,7 +51,7 @@ fn validate(players: &Players) -> Result<()> {
 }
 
 // 输入顺序决定抽样和汇总顺序，调度不进入任何随机流。
-fn parallel<T: Send>(
+pub(crate) fn parallel<T: Send>(
     n: usize,
     workers: usize,
     work: impl Fn(usize) -> Result<T> + Sync,

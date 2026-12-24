@@ -39,7 +39,7 @@ impl Sampling {
     }
 }
 
-pub(super) struct Sampler {
+pub(crate) struct Sampler {
     inference: Option<Inference>,
     view: Position,
     seat: Seat,
@@ -127,7 +127,7 @@ fn sea_count(p: &Position, seat: Seat, left: usize) -> Result<u8> {
 }
 
 impl Sampler {
-    pub(super) fn new(mut view: Position) -> Result<Self> {
+    pub(crate) fn new(mut view: Position) -> Result<Self> {
         let seat = view.seat().ok_or_else(|| invalid("模拟需要本人座位视角"))?;
         if seat.others().iter().any(|&s| {
             view.groups(s)
@@ -232,7 +232,7 @@ impl Sampler {
         self.inference.as_ref().map(|i| &i.signals)
     }
 
-    pub(super) fn draw(&self, seed: &str, index: u32) -> Result<Game> {
+    pub(crate) fn draw(&self, seed: &str, index: u32) -> Result<Game> {
         let mut rng = tiles::stream_rng(seed, DEAL_STREAM | u64::from(index))?;
         let mut view = self.view.clone();
         let mut remaining = self.unseen;

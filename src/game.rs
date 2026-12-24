@@ -890,6 +890,36 @@ impl Game {
     pub fn export(&self) -> Value {
         json!({"replay_version":self.replay_version(),"ruleset":RULESET,"viewer":"full","initial":self.initial,"steps":self.steps})
     }
+    /// 训练专用。只重排从未出现在对局中的剩余墙，保留双方已消耗的头尾和历史。
+    #[cfg(feature = "training")]
+    pub(crate) fn shuffle_remaining(&mut self, seed: &str, stream: u64) -> Result<()> {
+        let draws = self.events.iter().filter(|e| e["type"] == "draw");
+        let back = draws
+            .clone()
+            .filter(|e| e["source"] == "replacement")
+            .count();
+        let start = 54 + draws.count() - back;
+        let end = 136 - back;
+        let mut original: Vec<Tile> = parse(&self.initial["wall"])?;
+        if self.ended()
+            || original.len() != 136
+            || start > end
+            || !self.wall.iter().eq(original[start..end].iter())
+        {
+            return Err(invalid("剩余墙与摸牌历史不符"));
+        }
+        tiles::shuffle(
+            &mut tiles::stream_rng(seed, stream)?,
+            &mut original[start..end],
+        );
+        self.wall = original[start..end].to_vec().into();
+        self.initial["wall"] = json!(original);
+        self.initial["kind"] = json!("wall");
+        let obj = self.initial.as_object_mut().unwrap();
+        obj.remove("seed");
+        obj.remove("shuffle");
+        Ok(())
+    }
     pub(crate) fn rules(&self) -> Rules {
         self.board.rules
     }

@@ -135,7 +135,7 @@ pub(super) fn play_pair(
         if a.is_none() && b.is_none() {
             break;
         }
-        if !cfg.known_levels && !cfg.history_control() && cfg.candidate == cfg.baseline && a != b {
+        if cfg.identical_profiles() && a != b {
             return Err(
                 json!({"wall_seed":wall_seed,"dealer":dealer,"target":target,
                 "failure":{"code":"SELF_MISMATCH","hand":left.rounds.len(),"candidate":a,"baseline":b}}),

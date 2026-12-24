@@ -28,6 +28,9 @@ enum Records {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[cfg(feature = "training")]
+    #[serde(skip)]
+    student: Option<Student>,
     ruleset: String,
     #[serde(default, skip_serializing_if = "competition::MatchMode::free")]
     match_mode: competition::MatchMode,
@@ -91,6 +94,17 @@ pub(crate) fn reference_evaluation(
 }
 
 impl Config {
+    fn description(&self) -> Value {
+        let config = json!(self);
+        #[cfg(feature = "training")]
+        if let Some(model) = &self.student {
+            let mut config = config;
+            config["candidate"] = json!({"checkpoint":model.checkpoint, "aux":model.aux});
+            return config;
+        }
+        config
+    }
+
     fn read(p: &Value) -> Result<Self> {
         if !p["candidate"].is_object()
             || !p["baseline"].is_object()
@@ -151,6 +165,14 @@ impl Config {
         self.baseline_current_hand_only || self.baseline_without_personal_history
     }
 
+    fn identical_profiles(&self) -> bool {
+        #[cfg(feature = "training")]
+        if self.student.is_some() {
+            return false;
+        }
+        !self.known_levels && !self.history_control() && self.candidate == self.baseline
+    }
+
     // 实战与首次分歧的复算须传入同一份积分和历史。
     fn baseline_context(&self, ctx: &mut ai::WindContext) {
         if self.baseline_current_hand_only {
@@ -170,7 +192,7 @@ impl Config {
 
     // 固定 FNV-1a 指纹仅用于索引。并行度、采时和输出多少牌谱不改变实验。
     fn experiment_id(&self, versions: &Value) -> String {
-        let mut config = json!(self);
+        let mut config = self.description();
         for key in ["workers", "timing", "records"] {
             config.as_object_mut().unwrap().remove(key);
         }
@@ -254,6 +276,46 @@ fn group(config: &Config, index: usize) -> Result<Batch> {
 /// 与 study 模式的 arena.run 共用。只统计完整的八场组，失败时保留现场。
 pub fn run(params: &Value) -> Result<Value> {
     let cfg = Config::read(params)?;
+    run_config(cfg)
+}
+
+#[cfg(feature = "training")]
+pub type Predict = dyn Fn(&[u8]) -> Result<usize> + Send + Sync;
+
+#[cfg(feature = "training")]
+struct Student {
+    checkpoint: String,
+    aux: bool,
+    predict: Box<Predict>,
+}
+
+/// 冻结模型只通过进程内回调接入单副评测。协议不能注入回调或加载文件。
+#[cfg(feature = "training")]
+pub fn run_student(params: &Value, predict: Box<Predict>) -> Result<Value> {
+    let mut args = params.clone();
+    let model = &args["candidate"];
+    fields(model, &["checkpoint", "aux"])?;
+    let checkpoint = string(model, "checkpoint")?.to_owned();
+    let aux = parse(&model["aux"])?;
+    // Config 仍验证全部轮座、规则和对手参数。候选座决策单独走回调。
+    args["candidate"] = json!({"level":2});
+    let mut cfg = Config::read(&args)?;
+    if !cfg.match_mode.free()
+        || cfg.known_levels
+        || cfg.history_control()
+        || cfg.rules != Rules::default()
+    {
+        return Err(invalid("学生评测只支持默认规则单副"));
+    }
+    cfg.student = Some(Student {
+        checkpoint,
+        aux,
+        predict,
+    });
+    run_config(cfg)
+}
+
+fn run_config(cfg: Config) -> Result<Value> {
     let versions = json!({"arena":1,"engine":env!("CARGO_PKG_VERSION"),"bot":ai::VERSION,
         "shuffle":tiles::SHUFFLE,"replay":REPLAY_VERSION});
     let mut groups = vec![];
@@ -316,7 +378,7 @@ pub fn run(params: &Value) -> Result<Value> {
         (false, true) => "failed",
         (false, false) => "partial",
     };
-    let mut out = json!({"experiment_id":cfg.experiment_id(&versions),"versions":versions,"config":cfg,
+    let mut out = json!({"experiment_id":cfg.experiment_id(&versions),"versions":versions,"config":cfg.description(),
         "status":status,"summary":summary,"seeds":groups});
     out["failures"] = Value::Array(failures);
     out["records"] = Value::Object(samples.records.into_iter().collect());

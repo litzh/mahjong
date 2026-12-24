@@ -266,6 +266,7 @@ function Study({ t, selected }: { t: Table; selected: number }) {
         <p>可回到任意行牌步骤查看分析。</p>
       ) : (
         <>
+          {!t.m13_mode && <>
           {data.advice_l3 && (
             <div className="advice-level" role="group" aria-label="建议等级">
               <button aria-pressed={level === 2} onClick={() => setLevel(2)}>L2 初级</button>
@@ -297,6 +298,7 @@ function Study({ t, selected }: { t: Table; selected: number }) {
             : level >= 4 && current?.error ? <p role="alert">{current.error}</p>
             : <Advice key={[t.game_id, t.rev, selected, level, version, model].join('-')}
                 data={{ ...data, advice_l4: needL4 ? current?.result : undefined, advice_l5: personal?.result }} code={code} level={level} />}
+          </>}
           {data.current && <p>当前来牌 · {verdict(data.current)}</p>}
           {(waits || opts) && (
             <>

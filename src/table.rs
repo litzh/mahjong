@@ -11,6 +11,8 @@ use serde_json::json;
 pub enum Player {
     Human {},
     Ai(ai::Profile),
+    #[serde(rename = "m13a")]
+    M13A {},
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +42,7 @@ impl Settings {
     fn check_players(&self, players: &Seats<Player>) -> Result<()> {
         if SEATS.iter().any(|s| match players.get(s) {
             Some(Player::Human {}) => *s != self.human,
-            Some(Player::Ai(_)) => *s == self.human,
+            Some(Player::Ai(_) | Player::M13A {}) => *s == self.human,
             None => true,
         }) {
             return Err(invalid("请配置四个座位，且只有本人座位可以是真人"));
@@ -100,12 +102,30 @@ impl Session {
 pub struct Table {
     game: Game,
     session: Session,
+    // 本副各座首次采纳备选后的版本号。只进存档，不向其他座位公开。
+    m13_changes: [Option<u64>; 4],
 }
 
 const FORMAT: &str = "wuhan-table-v2";
 const LEGACY_FORMAT: &str = "wuhan-table-v1";
 
 impl Table {
+    pub fn m13a(id: String, config: Settings) -> Result<Self> {
+        let players = per_seat(|s| {
+            if s == config.human {
+                Player::Human {}
+            } else {
+                Player::M13A {}
+            }
+        });
+        Self::with_players(id, config, players)
+    }
+    pub fn uses_m13a(&self) -> bool {
+        self.session
+            .players
+            .values()
+            .any(|p| matches!(p, Player::M13A {}))
+    }
     pub fn new(id: String, config: Settings) -> Result<Self> {
         let players = config.defaults();
         Self::with_players(id, config, players)
@@ -141,7 +161,11 @@ impl Table {
             }),
             cfg.rules,
         )?;
-        Ok(Self { game, session })
+        Ok(Self {
+            game,
+            session,
+            m13_changes: [None; 4],
+        })
     }
     pub fn id(&self) -> &str {
         &self.game.id
@@ -155,8 +179,12 @@ impl Table {
     pub fn archive(&self) -> Value {
         let mut session = json!(self.session);
         session["config"]["rules"] = self.game.rules().saved();
-        json!({"format":FORMAT,"bot_version":ai::VERSION,"engine":env!("CARGO_PKG_VERSION"),
-            "session":session,"record":self.game.export()})
+        let mut saved = json!({"format":FORMAT,"bot_version":ai::VERSION,"engine":env!("CARGO_PKG_VERSION"),
+            "session":session,"record":self.game.export()});
+        if self.uses_m13a() {
+            saved["m13_changes"] = json!(self.m13_changes);
+        }
+        saved
     }
     pub fn restore(id: String, archive: &Value, until: Option<u64>) -> Result<Self> {
         let legacy = archive["format"] == LEGACY_FORMAT;
@@ -215,7 +243,33 @@ impl Table {
         }
         session.config.rules = game.rules();
         session.progress()?;
-        Ok(Self { game, session })
+        let mut m13_changes = [None; 4];
+        if session
+            .players
+            .values()
+            .any(|p| matches!(p, Player::M13A {}))
+        {
+            m13_changes = parse(&archive["m13_changes"])?;
+            for s in SEATS {
+                let mark = &mut m13_changes[s.index()];
+                if let Some(rev) = *mark {
+                    if rev == 0
+                        || rev > record["steps"].as_array().unwrap().len() as u64
+                        || !matches!(session.players[&s], Player::M13A {})
+                    {
+                        return Err(invalid("M13-A 改打记录不符"));
+                    }
+                    if rev > game.rev {
+                        *mark = None;
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            game,
+            session,
+            m13_changes,
+        })
     }
     pub fn branch(&self, id: String, at: u64) -> Result<Self> {
         Self::restore(id, &self.archive(), Some(at))
@@ -406,6 +460,13 @@ impl Table {
         Ok(result)
     }
     pub fn advance(&mut self, input: Option<Action>) -> Result<()> {
+        self.advance_with(input, |_| Err(invalid("本牌谱需要 M13-A 本地服务")))
+    }
+    pub fn advance_with(
+        &mut self,
+        input: Option<Action>,
+        mut infer: impl FnMut(Value) -> Result<(usize, bool)>,
+    ) -> Result<()> {
         if self.ended() {
             return Err(error("ENDED", "本副已结束"));
         }
@@ -423,14 +484,47 @@ impl Table {
             ));
         }
         let wind = self.wind_context()?;
+        let mut changes = self.m13_changes;
         self.game
             .step_with(|g, seat, _| match self.session.players[&seat] {
                 Player::Human {} => Ok(input.clone().unwrap_or(Action::Pass)),
+                Player::M13A {} => {
+                    let actions = g.legal(seat);
+                    if let [only] = actions.as_slice() {
+                        return Ok(only.clone());
+                    }
+                    let used = changes[seat.index()].is_some();
+                    let features = training::encode_game(g, seat, &actions, true)?;
+                    let hu = if !used && actions.contains(&Action::Hu) {
+                        training::continue_hu(&ai::DecisionInput {
+                            seat,
+                            rev: g.rev,
+                            position: &g.position(Some(seat)),
+                            legal_actions: &actions,
+                        })?
+                        .map(|(i, facts, _)| (i, facts))
+                    } else {
+                        None
+                    };
+                    let (idx, changed) =
+                        infer(json!({"x":features.as_slice(), "used":used, "hu":hu}))?;
+                    if changed {
+                        if used {
+                            return Err(invalid("M13-A 重复改打"));
+                        }
+                        changes[seat.index()] = Some(g.rev + 1);
+                    }
+                    actions
+                        .get(idx)
+                        .cloned()
+                        .ok_or_else(|| invalid("M13-A 动作越界"))
+                }
                 Player::Ai(profile) => g
                     .evaluate(seat, profile, &self.session.config.bot_seed, wind)?
                     .select(&self.session.config.bot_seed)?
                     .ok_or_else(|| invalid("该座位无行动权")),
             })?;
+        self.m13_changes = changes;
         Ok(())
     }
 }

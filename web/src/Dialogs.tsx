@@ -151,6 +151,10 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
     <form
       onSubmit={(e) => {
         e.preventDefault()
+        if (t.m13_mode) {
+          run('new', { config: cfg })
+          return
+        }
         const players = Object.fromEntries(seats.map((s) => [
           s, s === cfg.human ? { type: 'human' } : {
             type: 'ai', level: levels[policies[s]], perception: memory[s],
@@ -162,6 +166,12 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
         run('new', { config: { ...cfg, policy: common ?? cfg.policy }, players })
       }}
     >
+      {t.m13_mode ? (
+        <div className="row">
+          <h3>三家对手</h3>
+          <span className="policy">M13-A</span>
+        </div>
+      ) : <>
       <div className="row">
         <h3>机器人策略{!common && <small> · 混合</small>}</h3>
         <button type="button" className="link" aria-expanded={individual} onClick={() => expand(!individual)}>
@@ -255,6 +265,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           </div>
         </div>
       )}
+      </>}
       <div className="row match-choice">
         <h3>赛制</h3>
         <label><input type="checkbox" checked={cfg.rules.dealer_continues}
@@ -324,6 +335,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
           <Dices />
         </button>
       </div>
+      {!t.m13_mode && <>
       <details>
         <summary>机器人种子{cfg.bot_seed ? ' · 已指定' : ''}</summary>
         <input
@@ -339,6 +351,7 @@ export function Setup({ t, run }: { t: Table; run: Run }) {
       <button type="button" className="rule-button" aria-label="感知与记忆" onClick={() => edit('memory')}>
         <Brain size={17} /> 感知与记忆 <span>{memorySummary}</span><ChevronRight size={16} />
       </button>
+      </>}
       <RuleButton t={t} rules={cfg.rules} edit={() => edit('rules')} />
       <button className="gold start" type="submit">
         开始对局

@@ -1,4 +1,5 @@
 //! 只在本机提供牌桌接口。所有写入都串行检查版本，落盘成功后才替换内存状态。
+mod m13;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -90,6 +91,7 @@ fn new_id() -> String {
 struct Store {
     dir: PathBuf,
     live: Option<Table>,
+    model: Option<m13::Model>,
 }
 impl Store {
     fn read(&mut self, id: &str) -> Result<&Table> {
@@ -112,6 +114,9 @@ impl Store {
         Ok(table)
     }
     fn save(&mut self, t: Table) -> Result<Value> {
+        if t.uses_m13a() && self.model.is_none() {
+            return Err(problem("MODEL", "请用 M13-A 牌桌打开本副牌谱"));
+        }
         let reply = t.snapshot(false)?;
         let file = self.dir.join(format!("{}.json", t.id()));
         let temp = file.with_extension("tmp");
@@ -122,6 +127,7 @@ impl Store {
     }
     fn call(&mut self, call: Call) -> Result<Value> {
         let table = match call {
+            Call::New { config, .. } if self.model.is_some() => Table::m13a(new_id(), config)?,
             Call::New { config, players } => match players {
                 Some(players) => Table::with_players(new_id(), config, players)?,
                 None => Table::new(new_id(), config)?,
@@ -130,7 +136,16 @@ impl Store {
             Call::Resume { id } => return self.read(&id)?.snapshot(false),
             Call::Step { id, rev, action } => {
                 let mut table = self.current(&id, rev)?.clone();
-                table.advance(action)?;
+                table.advance_with(action, |request| {
+                    let model = self
+                        .model
+                        .as_mut()
+                        .ok_or_else(|| problem("MODEL", "请用 M13-A 牌桌打开本副牌谱"))?;
+                    model.choose(request).map_err(|e| {
+                        eprintln!("M13-A 推理失败 {e}");
+                        problem("MODEL", "M13-A 暂不可用，进度已保留，请重启牌桌服务")
+                    })
+                })?;
                 table
             }
             Call::Next { id, rev } => self.current(&id, rev)?.next(new_id())?,
@@ -180,10 +195,17 @@ impl Store {
 type App = Arc<Mutex<Store>>;
 async fn api(State(store): State<App>, Json(call): Json<Call>) -> Response {
     let result = tokio::task::spawn_blocking(move || {
-        store
+        let mut service = store
             .lock()
-            .map_err(|_| problem("INTERNAL", "请重新启动服务"))?
-            .call(call)
+            .map_err(|_| problem("INTERNAL", "请重新启动服务"))?;
+        let mut reply = service.call(call)?;
+        if service.model.is_some()
+            && reply.get("position").is_some()
+            && reply.get("session").is_some()
+        {
+            reply["m13_mode"] = json!(true);
+        }
+        Ok(reply)
     })
     .await
     .unwrap_or_else(|_| Err(problem("INTERNAL", "处理对局时发生错误")));
@@ -218,12 +240,19 @@ async fn main() -> io::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join(".mahjong"));
     fs::create_dir_all(&dir)?;
+    let model = env::var_os("MAHJONG_M13_ROOT")
+        .map(|path| m13::Model::start(&PathBuf::from(path)))
+        .transpose()?;
     let app = Router::new()
         .route("/api", post(api))
         .fallback_service(ServeDir::new(root.join("web/dist")))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn(local))
-        .with_state(Arc::new(Mutex::new(Store { dir, live: None })));
+        .with_state(Arc::new(Mutex::new(Store {
+            dir,
+            live: None,
+            model,
+        })));
     let port = env::var("MAHJONG_PORT").unwrap_or_else(|_| "8787".into());
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
     println!("武汉麻将  http://{}", listener.local_addr()?);

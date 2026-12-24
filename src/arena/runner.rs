@@ -203,6 +203,30 @@ pub(super) fn play(
         let step = game.step_with(|g, s, phase| {
             seat = Some(s);
             let start = (cfg.timing && s == target).then(Instant::now);
+            #[cfg(feature = "training")]
+            if arm == "candidate"
+                && s == target
+                && let Some(model) = &cfg.student
+            {
+                let legal = g.legal(s);
+                let index = if legal.len() == 1 {
+                    0
+                } else {
+                    let bytes = crate::training::encode_game(g, s, &legal, model.aux)?;
+                    (model.predict)(&bytes)?
+                };
+                let action = legal
+                    .get(index)
+                    .ok_or_else(|| error("ILLEGAL_ACTION", "模型下标越界"))?
+                    .clone();
+                if let Some(start) = start {
+                    times.record(arm, phase, legal.len(), start.elapsed());
+                }
+                decisions += 1;
+                target_decisions += 1;
+                attempted.insert(s, action.clone());
+                return Ok(action);
+            }
             let mut wind = opening.map(|ctx| g.wind_context(ctx)).transpose()?;
             // 单独检验历史对决策的影响。只移除基线目标位的历史，保留积分与其余三家的观察。
             if arm == "baseline"

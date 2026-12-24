@@ -10,7 +10,8 @@ path = "src/bin/web/main.rs"
 required-features = ["web"]
 
 [features]
-web = ["dep:axum", "dep:tokio", "dep:tower-http"]
+training = []
+web = ["dep:axum", "dep:tokio", "dep:tower-http", "training"]
 
 [dependencies]
 rand_chacha = "0.3"

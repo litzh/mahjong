@@ -3,6 +3,69 @@ use super::*;
 use Seat::*;
 use rules::*;
 
+#[cfg(feature = "training")]
+#[test]
+fn future_shuffle_keeps_draws_hands_and_replay() {
+    for wall in 1..=30 {
+        let mut g = Game::create(&json!({"game_id":"case","ruleset":RULESET,"dealer":"A",
+            "setup":{"kind":"seeded","shuffle":tiles::SHUFFLE,"seed":wall.to_string()}}))
+        .unwrap();
+        while !g.ended() && g.rev < 50 {
+            g.step_with(|g, s, _| {
+                let legal = g.legal(s);
+                if legal.len() == 1 {
+                    return Ok(legal[0].clone());
+                }
+                Ok(
+                    g.evaluate(s, ai::Profile::new(ai::Strategy::Heuristic), "99", None)?
+                        .select("99")?
+                        .unwrap(),
+                )
+            })
+            .unwrap();
+            let mut front = 0;
+            let mut back = 0;
+            for event in &g.events {
+                if event["type"] == "draw" {
+                    if event["source"] == "replacement" {
+                        back += 1
+                    } else {
+                        front += 1
+                    }
+                }
+            }
+            if front == 0 || back == 0 || g.ended() {
+                continue;
+            }
+            let mut copy = g.clone();
+            copy.shuffle_remaining("567", 3).unwrap();
+            let mut same = g.clone();
+            same.shuffle_remaining("567", 3).unwrap();
+            assert_eq!(same.export(), copy.export());
+            let mut other = g.clone();
+            other.shuffle_remaining("567", 4).unwrap();
+            assert_ne!(other.wall, copy.wall);
+            let original = g.initial["wall"].as_array().unwrap();
+            let changed = copy.initial["wall"].as_array().unwrap();
+            assert_eq!(original[..54 + front], changed[..54 + front]);
+            assert_eq!(original[136 - back..], changed[136 - back..]);
+            assert_ne!(g.wall, copy.wall);
+            assert_eq!(g.hands, copy.hands);
+            assert_eq!(g.events, copy.events);
+            assert_eq!(g.steps, copy.steps);
+            assert_eq!(json!(g.guo_shui), json!(copy.guo_shui));
+            let replay = Game::load(&json!({"game_id":"case","record":copy.export()})).unwrap();
+            assert_eq!(replay.wall, copy.wall);
+            for s in SEATS {
+                assert_eq!(g.view(Some(s)), copy.view(Some(s)));
+                assert_eq!(g.view(Some(s)), replay.view(Some(s)));
+            }
+            return;
+        }
+    }
+    panic!("未覆盖从头摸牌和从尾补牌");
+}
+
 fn example(id: &str, index: usize) -> Value {
     include_str!("../../cases/scenarios.jsonl")
         .lines()

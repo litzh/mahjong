@@ -105,6 +105,7 @@ fn server_checks_identity_version_and_private_views() {
     let mut store = Store {
         dir: dir.clone(),
         live: None,
+        model: None,
     };
     let t = setup(Policy::Basic);
     let id = t.id().to_owned();

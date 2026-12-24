@@ -17,7 +17,7 @@ export type Perception = {
 }
 export const rolloutNames = { 1: '基础随机', 2: '牌形攻防', 3: '持牌推断', 4: '持牌推断与比赛名次', 5: '持牌推断与分家模拟 v5', 6: '分家模拟 v6', 7: '稳定模拟 v7', 8: '新规重训 v8', 9: '攻防评估 v9' } as const
 export type Budget = { samples: number; candidates: number; max_steps: number }
-export type Players = BySeat<{ type: 'human' } | {
+export type Players = BySeat<{ type: 'human' } | { type: 'm13a' } | {
   type: 'ai'
   strategy: 'uniform' | 'basic' | 'heuristic' | 'monte_carlo' | 'personalized'
   level: 0 | 1 | 2 | 3 | 4 | 5
@@ -115,6 +115,7 @@ export type Competition = {
   standings: { seat: Seat; rank: number; net: Fraction }[]
 }
 export type Table = {
+  m13_mode?: boolean
   competition?: Competition
   game_id: string
   rev: number
@@ -145,6 +146,8 @@ export function seatPolicy(p: Extract<Players[Seat], { type: 'ai' }>): Policy {
 // 旧版最近对局索引只有整桌策略。
 export function strategySummary({ config, players }: { config: Config; players?: Players }) {
   if (!players) return policyName[config.policy]
+  const models = seats.filter(s => players[s].type === 'm13a')
+  if (models.length) return models.length === 3 ? 'M13-A' : '混合策略'
   const bots = seats.flatMap((s) => {
     const p = players[s]
     return p.type === 'ai' ? [seatPolicy(p)] : []
@@ -166,6 +169,7 @@ export function memoryName(config: Perception, presets: Perception[]) {
 export function seatStrategy(t: Table, s: Seat) {
   const p = t.session.players[s]
   if (p.type === 'human') return '我'
+  if (p.type === 'm13a') return 'M13-A'
   const m = p.perception ? memoryName(p.perception, t.perception_presets) : 'M4'
   const style = p.style && p.style !== 'balanced' ? ' · ' + styleNames[p.style] : ''
   return policyName[seatPolicy(p)] + style + ' · ' + m + ' 感知' + (p.budget ? ' · ' + (p.level === 5 || p.version >= 7 ? '最多 ' : '') + p.budget.samples + ' 组模拟 · ' + (p.level === 5 ? personalName(p.version) : rolloutNames[p.version]) : '')

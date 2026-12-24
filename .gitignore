@@ -2,3 +2,10 @@
 /web/node_modules/
 /web/dist/
 /.mahjong/
+
+/training/native/target/
+/training/__pycache__/
+/training/**/*.pt
+/training/**/*.npz
+/training/**/*.bin
+/artifacts/

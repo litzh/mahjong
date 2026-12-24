@@ -16,6 +16,8 @@ mod stats;
 #[cfg(feature = "web")]
 pub mod table;
 pub mod tiles;
+#[cfg(feature = "training")]
+pub mod training;
 mod validation;
 pub use protocol::Engine;
 pub use serde_json::Value;

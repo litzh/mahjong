@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "start": "npm run build && cd .. && cargo run --locked --release --features web --bin mahjong-web",
+    "start:m13": "npm run build && cd .. && sh web/start-m13.sh",
     "dev": "vite --host 127.0.0.1",
     "pretest": "npm run build && cd .. && cargo build --locked --features web --bin mahjong-web",
     "test": "node --test tests/*.test.mjs"

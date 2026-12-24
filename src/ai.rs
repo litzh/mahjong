@@ -3,7 +3,7 @@ mod basic;
 mod heuristic;
 pub mod perception;
 pub(crate) mod research;
-mod sampling;
+pub(crate) mod sampling;
 pub(crate) mod simulation;
 pub(crate) mod wuhan;
 pub use crate::competition::WindContext;
